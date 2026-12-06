@@ -1151,11 +1151,29 @@ async function exportReel({
   const stream = canvas.captureStream(30);
   dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
 
-  const rec = new MediaRecorder(stream, {
-    mimeType: mime,
-    videoBitsPerSecond: q.bitrate,
-    audioBitsPerSecond: 192000,
-  });
+  let rec = null;
+  let usedMime = '';
+  for (const candidate of mimeCandidates()) {
+    try {
+      rec = new MediaRecorder(stream, {
+        mimeType: candidate,
+        videoBitsPerSecond: q.bitrate,
+        audioBitsPerSecond: 192000,
+      });
+      usedMime = rec.mimeType || candidate;
+      break;
+    } catch (err) {
+      rec = null;
+    }
+  }
+  if (!rec) {
+    try {
+      rec = new MediaRecorder(stream, { videoBitsPerSecond: q.bitrate });
+      usedMime = rec.mimeType || 'video/webm';
+    } catch (err) {
+      throw new Error('المتصفح مش قادر يسجّل الفيديو.');
+    }
+  }
   const chunks = [];
   rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
   const stopped = new Promise((res) => { rec.onstop = res; });
@@ -1210,7 +1228,6 @@ async function exportReel({
   if (sfx) { try { sfx.out.disconnect(dest); } catch (e) { /* ignore */ } }
 
   if (onProgress) onProgress(1);
-  const usedMime = rec.mimeType || mime;
   const ext = usedMime.includes('mp4') ? 'mp4' : 'webm';
   return { blob: new Blob(chunks, { type: usedMime.split(';')[0] }), ext, mime: usedMime };
 }
