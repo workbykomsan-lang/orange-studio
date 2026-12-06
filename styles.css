@@ -166,3 +166,6 @@ select#quality{border:1px solid #EED9C4;border-radius:12px;padding:10px 12px;bac
   .controls span{color:#7d6a5a}
   .wrap{padding-top:6px}
 }
+
+.review{display:flex;align-items:flex-start;gap:10px;margin:14px 0 0;font-size:14.5px;color:#6b5a4a;line-height:1.6;cursor:pointer}
+.review input{width:22px;height:22px;accent-color:var(--orange);flex:0 0 auto;margin-top:2px}
