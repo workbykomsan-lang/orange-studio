@@ -594,8 +594,15 @@ function topKaraoke(ctx, scene, time, theme, { size = 66, color, hiBg, hiFg, max
     const placed = line.map((w, i) => { const wx = x - widths[i]; x = wx - space; return { w, x: wx, ww: widths[i] }; });
     const act = placed.find((p) => p.w === active);
     if (act) {
+      // hug the actual ink of the word, not its advance width, so the pill
+      // sits on the glyphs at any frame someone screenshots
+      const m = ctx.measureText(act.w.w);
+      const cx = act.x + act.ww / 2;
+      const pad = 10;
+      const inkL = m.actualBoundingBoxLeft || act.ww / 2;
+      const inkR = m.actualBoundingBoxRight || act.ww / 2;
       ctx.fillStyle = hiBg;
-      rr(ctx, act.x - 8, y - fs * 0.86, act.ww + 16, fs * 1.14, 14);
+      rr(ctx, cx - inkL - pad, y - fs * 0.86, inkL + inkR + pad * 2, fs * 1.14, 14);
       ctx.fill();
     }
     placed.forEach((p) => {
