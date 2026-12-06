@@ -11,12 +11,12 @@ let asr = null;
 let loadedModel = '';
 
 const MODELS = {
-  base: 'onnx-community/whisper-base',
   small: 'onnx-community/whisper-small',
+  large: 'onnx-community/whisper-large-v3-turbo',
 };
 
 async function ensure(modelKey) {
-  const id = MODELS[modelKey] || MODELS.base;
+  const id = MODELS[modelKey] || MODELS.small;
   if (asr && loadedModel === id) return;
   asr = await pipeline('automatic-speech-recognition', id, {
     dtype: 'q8',
