@@ -6,9 +6,7 @@
 <meta name="theme-color" content="#FF6A00" />
 <meta name="description" content="ارفع فيديو، يتفهم كلامك كلمة كلمة، ويرجعلك ريل بعناصر وانتقالات حقيقية." />
 <title>ستوديو برتقالي — من فيديو عادي لريل احترافي</title>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700;900&family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./fonts/fonts.css" />
 <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -42,8 +40,8 @@
       </select>
       <label class="lbl" for="model">دقة السمع</label>
       <select id="model">
-        <option value="base" selected>عادية (أسرع)</option>
-        <option value="small">أعلى (أبطأ)</option>
+        <option value="small" selected>عالية (موصى بيها)</option>
+        <option value="large">أعلى دقة (أبطأ، للكمبيوتر)</option>
       </select>
     </div>
     <button class="btn primary hidden" id="btnAnalyze" type="button">حلّل الكلام</button>
@@ -59,7 +57,8 @@
     <h2><span class="num">2</span> راجع الكلام</h2>
     <p class="muted">ده اللي سمعته من الفيديو. صلّح أي كلمة غلط، وبعدها جهّز المونتاج.</p>
     <textarea id="transcript" rows="9" spellcheck="false"></textarea>
-    <button class="btn primary" id="btnBuild" type="button">جهّز المونتاج</button>
+    <label class="review"><input type="checkbox" id="reviewed" /> راجعت الكلام ده وهو صح — المونتاج هيتبني على الكلمات دي بالظبط</label>
+    <button class="btn primary" id="btnBuild" type="button" disabled>جهّز المونتاج</button>
   </section>
 
   <section class="card hidden" id="card-edit">
