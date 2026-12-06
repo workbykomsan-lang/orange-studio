@@ -1390,6 +1390,11 @@ function loadFile(file) {
   note('');
   hideProgress(el.asrProgress);
 
+  el.video.addEventListener('error', () => {
+    note('المتصفح مش قادر يقرا الفيديو ده. جرّب MP4 بترميز H.264، أو حوّله من الموبايل الأول.');
+    el.btnAnalyze.classList.add('hidden');
+  });
+
   el.video.addEventListener('loadedmetadata', () => {
     state.duration = el.video.duration || 0;
     el.fileDims.textContent = `${fmtSize(file.size)} · ${mmss(state.duration)} · ${el.video.videoWidth}×${el.video.videoHeight}`;
@@ -1508,6 +1513,10 @@ function scenesUI() {
 }
 
 el.btnBuild.addEventListener('click', async () => {
+  if (!state.duration || !isFinite(state.duration)) {
+    note('لسه مقدرتش أقرا مدة الفيديو. استنى ثانية وحاول تاني، أو غيّر الملف.');
+    return;
+  }
   const text = el.transcript.value.trim();
   if (!text && !state.words) {
     note('محتاج الكلام الأول عشان أعرف أبني إيه.');
