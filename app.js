@@ -1549,8 +1549,11 @@ el.btnBuild.addEventListener('click', async () => {
   el.cardEdit.classList.remove('hidden');
   el.stageEmpty.classList.add('hidden');
   await waitFonts();
-  el.video.currentTime = 0;
-  drawAt(0);
+  // land on a frame where the scene has already animated in, so the first
+  // thing he sees is the finished card, not an empty background
+  const firstLook = Math.min(0.9, Math.max(0.2, state.project.scenes[0].end - 0.2));
+  el.video.currentTime = firstLook;
+  drawAt(firstLook);
   el.cardEdit.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 
