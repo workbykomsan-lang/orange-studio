@@ -99,9 +99,36 @@ function shortPhrase(text, max = 5) {
   return out.replace(/[.,!?؟،؛:]+$/g, '');
 }
 
+// The linebreak package implements Unicode UAX #14, which knows where Arabic
+// text may actually break. Falls back to whitespace splitting.
+let LB = null;
+function setLineBreaker(lib) { LB = lib; }
+
+function segments(text) {
+  const words = (text || '').split(/\s+/).filter(Boolean);
+  if (!LB) return words;
+  try {
+    const breaker = new LB(text);
+    const out = [];
+    let last = 0;
+    let br = breaker.nextBreak();
+    while (br) {
+      const piece = text.slice(last, br.position).trim();
+      if (piece) out.push(piece);
+      last = br.position;
+      br = breaker.nextBreak();
+    }
+    const tail = text.slice(last).trim();
+    if (tail) out.push(tail);
+    return out.length ? out : words;
+  } catch (e) {
+    return words;
+  }
+}
+
 /** Wrap Arabic text to lines that fit maxWidth, honouring word order. */
 function wrapLines(ctx, text, maxWidth, maxLines = 3) {
-  const words = tokenize(text);
+  const words = segments(text);
   const lines = [];
   let line = '';
   for (const w of words) {
@@ -210,13 +237,13 @@ function groupBeats(words) {
     const nextWord = next ? norm(next.w) : '';
     const startsItem = ordinalWord && /^(حاجه|حاجة|خطوه|خطوة|نقطه|نقطة|شي|شيء|سبب|طريقه|طريقة|فايده|فائدة)$/.test(nextWord);
     if (startsItem && cur.length >= 1) { cur.pop(); flush(); cur.push(w); continue; }
-    if (!next || sentenceBreak || commaBreak || gap > 0.5 || cur.length >= 8 || dur > 4.2) flush();
+    if (!next || sentenceBreak || gap > 0.7 || cur.length >= 12 || dur > 5.6) flush();
   }
   flush();
   return beats;
 }
 
-function splitLongBeats(beats, maxLen = 4.2) {
+function splitLongBeats(beats, maxLen = 5.6) {
   const out = [];
   for (const b of beats) {
     const dur = b.end - b.start;
@@ -363,20 +390,35 @@ function changeSceneType(project, sceneId, type) {
 }
 
 /* ---------------- render.js ---------------- */
-// Canvas renderer. One function draws any frame of the edit at time t, so the
-// preview and the export use exactly the same pixels.
+// Split-frame renderer: explanation box on top, his talking head in a box at
+// the bottom. One function draws any frame at time t, so preview and export
+// produce identical pixels.
 
 
 const W = CANVAS.w;
 const H = CANVAS.h;
-const TRANS = 0.36;
+const TRANS = 0.34;
+
+const TOP = { x: 56, y: 104, w: 968, h: 840, r: 52 };
+const BOT = { x: 56, y: 992, w: 968, h: 828, r: 52 };
 
 const clamp01 = (t) => (t < 0 ? 0 : t > 1 ? 1 : t);
-const easeOut = (t) => 1 - Math.pow(1 - clamp01(t), 3);
-const easeOutBack = (t) => {
+
+// d3-ease supplies the real curve library; the local fallback keeps the app
+// working if the CDN is unreachable.
+let easeOutFn = (t) => 1 - Math.pow(1 - clamp01(t), 3);
+let easeBackFn = (t) => {
   const c = 1.70158, p = clamp01(t) - 1;
   return 1 + (c + 1) * p * p * p + c * p * p;
 };
+
+function setEasing(outFn, backFn) {
+  if (typeof outFn === 'function') easeOutFn = outFn;
+  if (typeof backFn === 'function') easeBackFn = backFn;
+}
+
+const easeOut = (t) => easeOutFn(clamp01(t));
+const easeOutBack = (t) => easeBackFn(clamp01(t));
 
 function rr(ctx, x, y, w, h, r) {
   const rad = Math.min(r, w / 2, h / 2);
@@ -389,10 +431,11 @@ function rr(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function grid(ctx, theme, cell = 96, lineWidth = 2) {
+function grid(ctx, theme, cell = 108, alpha = 1) {
   ctx.save();
+  ctx.globalAlpha = alpha;
   ctx.strokeStyle = theme.grid;
-  ctx.lineWidth = lineWidth;
+  ctx.lineWidth = 2;
   ctx.beginPath();
   for (let x = 0; x <= W; x += cell) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
   for (let y = 0; y <= H; y += cell) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
@@ -413,99 +456,153 @@ function mark(ctx, x, y, size, theme) {
   ctx.restore();
 }
 
-function drawVideoCover(ctx, video, { x = 0, y = 0, w = W, h = H, zoom = 1 } = {}) {
+/** His video, cropped into the bottom box with the face kept in frame. */
+function drawVideoBox(ctx, video, t, theme) {
+  ctx.save();
+  rr(ctx, BOT.x, BOT.y, BOT.w, BOT.h, BOT.r);
+  ctx.clip();
+  ctx.fillStyle = '#000';
+  ctx.fillRect(BOT.x, BOT.y, BOT.w, BOT.h);
   const vw = video.videoWidth, vh = video.videoHeight;
-  if (!vw || !vh) return false;
-  const scale = Math.max(w / vw, h / vh) * zoom;
-  const dw = vw * scale, dh = vh * scale;
-  ctx.drawImage(video, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
-  return true;
+  if (vw && vh) {
+    const zoom = 1.02 + 0.02 * clamp01(t / 20);
+    const scale = Math.max(BOT.w / vw, BOT.h / vh) * zoom;
+    const dw = vw * scale, dh = vh * scale;
+    const dx = BOT.x + (BOT.w - dw) / 2;
+    const dy = BOT.y - Math.max(0, (dh - BOT.h) * 0.16);
+    ctx.drawImage(video, dx, dy, dw, dh);
+  }
+  // soft vignette so the box edge reads as a frame, not a crop
+  const g = ctx.createLinearGradient(0, BOT.y + BOT.h * 0.55, 0, BOT.y + BOT.h);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.45)');
+  ctx.fillStyle = g;
+  ctx.fillRect(BOT.x, BOT.y, BOT.w, BOT.h);
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = theme.ink;
+  ctx.lineWidth = 6;
+  rr(ctx, BOT.x, BOT.y, BOT.w, BOT.h, BOT.r);
+  ctx.stroke();
+  ctx.restore();
 }
 
-/* ---------------------------------------------------------------- captions */
+/* --------------------------------------------------------- top box content */
 
-function captionChunks(words, maxWords = 3, maxChars = 18) {
-  const chunks = [];
-  let cur = [];
-  let chars = 0;
-  for (const w of words) {
-    if (cur.length && (cur.length >= maxWords || chars + w.w.length > maxChars)) {
-      chunks.push(cur); cur = []; chars = 0;
+function boxShell(ctx, theme, fill, p = 1) {
+  ctx.save();
+  ctx.globalAlpha = p;
+  ctx.translate(0, (1 - p) * 40);
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  rr(ctx, TOP.x + 14, TOP.y + 18, TOP.w, TOP.h, TOP.r);
+  ctx.fill();
+  ctx.fillStyle = fill;
+  rr(ctx, TOP.x, TOP.y, TOP.w, TOP.h, TOP.r);
+  ctx.fill();
+  ctx.restore();
+}
+
+function topText(ctx, lines, opts) {
+  const { size, color, weight = 900, family = FONTS.display, t = 0, start = 0.1, stagger = 0.09, align = 'center', cx = W / 2, baseY, lh = 1.18 } = opts;
+  ctx.save();
+  ctx.font = `${weight} ${size}px ${family}`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'alphabetic';
+  ctx.direction = 'rtl';
+  ctx.fillStyle = color;
+  lines.forEach((line, i) => {
+    const p = easeOut((t - start - i * stagger) / 0.4);
+    if (p <= 0) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(TOP.x + 24, baseY + i * size * lh - size * 1.05, TOP.w - 48, size * 1.32);
+    ctx.clip();
+    ctx.globalAlpha = p;
+    ctx.fillText(line, cx, baseY + i * size * lh + (1 - p) * size * 0.8);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+function chipsRow(ctx, chips, theme, t, y, { bg = null, fg = null } = {}) {
+  if (!chips.length) return;
+  ctx.save();
+  ctx.font = `700 42px ${FONTS.body}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.direction = 'rtl';
+  const widths = chips.map((c) => ctx.measureText(c).width + 60);
+  const total = widths.reduce((a, b) => a + b, 0) + (chips.length - 1) * 20;
+  let x = W / 2 + total / 2;
+  chips.forEach((c, i) => {
+    const p = easeOut((t - 0.32 - i * 0.11) / 0.34);
+    const w = widths[i];
+    x -= w;
+    if (p > 0) {
+      ctx.globalAlpha = p;
+      ctx.fillStyle = bg || theme.ink;
+      rr(ctx, x, y - (1 - p) * 16, w, 76, 38);
+      ctx.fill();
+      ctx.fillStyle = fg || theme.paper;
+      ctx.fillText(c, x + w / 2, y + 38 - (1 - p) * 16);
+      ctx.globalAlpha = 1;
     }
-    cur.push(w); chars += w.w.length + 1;
-  }
-  if (cur.length) chunks.push(cur);
-  return chunks.map((ws) => ({ words: ws, start: ws[0].s, end: ws[ws.length - 1].e }));
+    x -= 20;
+  });
+  ctx.restore();
 }
 
-function chunkLines(ctx, chunk, maxWidth, fontSize) {
-  ctx.font = `900 ${fontSize}px ${FONTS.display}`;
-  const lines = [];
-  let cur = [];
-  let width = 0;
-  const space = ctx.measureText(' ').width;
-  for (const w of chunk.words) {
-    const ww = ctx.measureText(w.w).width;
-    if (cur.length && width + space + ww > maxWidth) { lines.push(cur); cur = []; width = 0; }
-    width += (cur.length ? space : 0) + ww;
-    cur.push(w);
+/** Karaoke line: the sentence in the top box, active word highlighted. */
+function topKaraoke(ctx, scene, time, theme, { size = 66, color, hiBg, hiFg, maxLines = 4, weight = 900, family = FONTS.display } = {}) {
+  const words = scene.words || [];
+  if (!words.length) return;
+  let fs = size;
+  let lines = [];
+  const maxWidth = TOP.w - 110;
+  for (let guard = 0; guard < 8; guard++) {
+    ctx.font = `${weight} ${fs}px ${family}`;
+    lines = [];
+    let cur = [];
+    let width = 0;
+    const space = ctx.measureText(' ').width;
+    for (const w of words) {
+      const ww = ctx.measureText(w.w).width;
+      if (cur.length && width + space + ww > maxWidth) { lines.push(cur); cur = []; width = 0; }
+      width += (cur.length ? space : 0) + ww;
+      cur.push(w);
+    }
+    if (cur.length) lines.push(cur);
+    if (lines.length <= maxLines) break;
+    fs -= 6;
   }
-  if (cur.length) lines.push(cur);
-  return lines;
-}
-
-function drawKaraoke(ctx, chunk, t, theme) {
-  const maxWidth = 900;
-  let fontSize = 88;
-  let lines = chunkLines(ctx, chunk, maxWidth, fontSize);
-  while (lines.length > 2 && fontSize > 48) {
-    fontSize -= 6;
-    lines = chunkLines(ctx, chunk, maxWidth, fontSize);
-  }
-  ctx.font = `900 ${fontSize}px ${FONTS.display}`;
-  const space = ctx.measureText(' ').width;
-  const lh = fontSize * 1.22;
-  const cx = W / 2;
-  const lastBaseline = H - 250;
-  const firstBaseline = lastBaseline - (lines.length - 1) * lh;
-
-  // which word is being spoken right now
+  const lh = fs * 1.26;
+  const totalH = lines.length * lh;
+  const firstY = TOP.y + TOP.h / 2 - totalH / 2 + fs * 0.92;
   let active = null;
-  for (const w of chunk.words) if (t >= w.s - 0.02) active = w;
+  for (const w of words) if (time >= w.s - 0.03) active = w;
 
   ctx.save();
   ctx.textBaseline = 'alphabetic';
   ctx.direction = 'rtl';
-
+  ctx.font = `${weight} ${fs}px ${family}`;
+  const space = ctx.measureText(' ').width;
   lines.forEach((line, li) => {
     const widths = line.map((w) => ctx.measureText(w.w).width);
-    const total = widths.reduce((a, b) => a + b, 0) + space * (line.length - 1);
-    let x = cx + total / 2;
-    const baseline = firstBaseline + li * lh;
-    const placed = line.map((w, i) => {
-      const wx = x - widths[i];
-      x = wx - space;
-      return { w, x: wx, ww: widths[i] };
-    });
-    // highlight pill behind the active word
+    const lineW = widths.reduce((a, b) => a + b, 0) + space * (line.length - 1);
+    let x = W / 2 + lineW / 2;
+    const y = firstY + li * lh;
+    const placed = line.map((w, i) => { const wx = x - widths[i]; x = wx - space; return { w, x: wx, ww: widths[i] }; });
     const act = placed.find((p) => p.w === active);
     if (act) {
-      ctx.fillStyle = theme.accent;
-      rr(ctx, act.x - 14, baseline - fontSize * 0.92, act.ww + 28, fontSize * 1.24, 16);
+      ctx.fillStyle = hiBg;
+      rr(ctx, act.x - 12, y - fs * 0.88, act.ww + 24, fs * 1.18, 14);
       ctx.fill();
     }
-    for (const p of placed) {
-      ctx.font = `900 ${fontSize}px ${FONTS.display}`;
+    placed.forEach((p) => {
       ctx.textAlign = 'left';
-      if (p === act) {
-        ctx.fillStyle = theme.onAccent;
-      } else {
-        ctx.fillStyle = 'rgba(0,0,0,0.55)';
-        ctx.fillText(p.w.w, p.x + 3, baseline + 4);
-        ctx.fillStyle = '#FFFFFF';
-      }
-      ctx.fillText(p.w.w, p.x, baseline);
-    }
+      ctx.fillStyle = p === act ? hiFg : color;
+      ctx.fillText(p.w.w, p.x, y);
+    });
   });
   ctx.restore();
 }
@@ -513,226 +610,88 @@ function drawKaraoke(ctx, chunk, t, theme) {
 /* ------------------------------------------------------------------ scenes */
 
 function sceneHook(ctx, scene, t, theme, video, project, time) {
-  ctx.fillStyle = theme.accent;
-  ctx.fillRect(0, 0, W, H);
-  grid(ctx, theme, 96);
-
-  // decorative squares top-left
-  const squares = [0, 1, 2, 3];
-  squares.forEach((i) => {
-    const p = easeOut((t - 0.02 - i * 0.05) / 0.3);
-    if (p <= 0) return;
-    const sx = 92 + (i % 2) * 84;
-    const sy = 300 + Math.floor(i / 2) * 84;
-    ctx.globalAlpha = p;
-    ctx.fillStyle = i === 3 ? theme.ink : theme.paper;
-    rr(ctx, sx, sy, 68, 68, 16);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  });
-
-  const px = 76, py = 620, pw = W - 152, ph = 660;
-  const pp = easeOut(t / 0.32);
-  ctx.save();
-  ctx.globalAlpha = pp;
-  ctx.fillStyle = 'rgba(16,12,8,0.16)';
-  rr(ctx, px + 14, py + 18, pw, ph, 56); ctx.fill();
-  ctx.fillStyle = theme.paper;
-  rr(ctx, px, py, pw, ph, 56); ctx.fill();
-  ctx.restore();
-
-  const { size, lines } = fitFont(ctx, scene.text, {
-    maxWidth: pw - 110, maxLines: 3, start: 108, min: 52, weight: 900, family: FONTS.display,
-  });
-  ctx.save();
-  ctx.font = `900 ${size}px ${FONTS.display}`;
-  ctx.textAlign = 'center';
-  ctx.direction = 'rtl';
-  ctx.fillStyle = theme.ink;
+  boxShell(ctx, theme, theme.ink, easeOut(t / 0.3));
+  const { size, lines } = fitFont(ctx, scene.text, { maxWidth: TOP.w - 120, maxLines: 3, start: 96, min: 48, weight: 900, family: FONTS.display });
   const lh = size * 1.2;
-  const startY = py + ph / 2 - ((lines.length - 1) * lh) / 2;
-  lines.forEach((line, i) => {
-    const p = easeOut((t - 0.14 - i * 0.1) / 0.42);
-    if (p <= 0) return;
-    const baseline = startY + i * lh + size * 0.34;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(px + 20, baseline - size * 1.05, pw - 40, size * 1.35);
-    ctx.clip();
-    ctx.globalAlpha = p;
-    ctx.fillText(line, W / 2, baseline + (1 - p) * size * 0.9);
-    ctx.restore();
-  });
-  ctx.restore();
-
-  // keyword chips
-  const chips = (scene.keywords || []).slice(0, 3);
-  ctx.save();
-  ctx.font = `700 40px ${FONTS.body}`;
-  ctx.textAlign = 'center';
-  ctx.direction = 'rtl';
-  let totalW = 0;
-  const pads = chips.map((c) => ctx.measureText(c).width + 56);
-  totalW = pads.reduce((a, b) => a + b, 0) + Math.max(0, chips.length - 1) * 18;
-  let x = W / 2 + totalW / 2;
-  chips.forEach((c, i) => {
-    const p = easeOut((t - 0.34 - i * 0.12) / 0.34);
-    const w = pads[i];
-    x -= w;
-    if (p > 0) {
-      ctx.globalAlpha = p;
-      ctx.fillStyle = theme.ink;
-      rr(ctx, x, 1360 - (1 - p) * 20, w, 72, 36); ctx.fill();
-      ctx.fillStyle = theme.paper;
-      ctx.fillText(c, x + w / 2, 1408 - (1 - p) * 20);
-      ctx.globalAlpha = 1;
-    }
-    x -= 18;
-  });
-  ctx.restore();
-
-  mark(ctx, W - 140, 140, 68, theme);
+  const baseY = TOP.y + TOP.h / 2 - ((lines.length - 1) * lh) / 2 + size * 0.34 - 60;
+  topText(ctx, lines, { size, color: theme.accent, t, baseY });
+  chipsRow(ctx, (scene.keywords || []).slice(0, 3), theme, t, TOP.y + TOP.h - 150, { bg: theme.accent, fg: theme.onAccent });
+  drawVideoBox(ctx, video, t, theme);
 }
 
 function sceneTitle(ctx, scene, t, theme, video) {
-  ctx.fillStyle = theme.ink;
-  ctx.fillRect(0, 0, W, H);
-  ctx.save();
-  ctx.strokeStyle = theme.grid;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  for (let x = 0; x <= W; x += 120) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
-  ctx.stroke();
-  ctx.restore();
-
+  boxShell(ctx, theme, theme.accent, easeOut(t / 0.3));
   const text = scene.title || scene.text;
-  const { size, lines } = fitFont(ctx, text, {
-    maxWidth: W - 200, maxLines: 2, start: 200, min: 90, weight: 900, family: FONTS.display,
-  });
-  const p = easeOutBack(t / 0.42);
+  const { size, lines } = fitFont(ctx, text, { maxWidth: TOP.w - 120, maxLines: 2, start: 150, min: 70, weight: 900, family: FONTS.display });
+  const p = easeOutBack(t / 0.4);
   ctx.save();
-  ctx.translate(W / 2, H / 2);
-  ctx.scale(0.9 + 0.1 * p, 0.9 + 0.1 * p);
-  ctx.globalAlpha = clamp01(t / 0.22);
+  ctx.translate(W / 2, TOP.y + TOP.h / 2);
+  ctx.scale(0.92 + 0.08 * p, 0.92 + 0.08 * p);
+  ctx.globalAlpha = clamp01(t / 0.2);
   ctx.font = `900 ${size}px ${FONTS.display}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.direction = 'rtl';
-  const lh = size * 1.1;
-  lines.forEach((line, i) => {
-    ctx.fillStyle = theme.accent;
-    ctx.fillText(line, 0, (i - (lines.length - 1) / 2) * lh);
-  });
-  // underline sweep
-  const up = easeOut((t - 0.2) / 0.45);
-  const barW = Math.min(W - 260, ctx.measureText(lines[0] || '').width + 40) * up;
-  ctx.fillStyle = theme.paper;
-  rr(ctx, -barW / 2, (lines.length / 2) * lh + 40, barW, 12, 6);
-  ctx.fill();
+  ctx.fillStyle = theme.ink;
+  const lh = size * 1.08;
+  lines.forEach((line, i) => ctx.fillText(line, 0, (i - (lines.length - 1) / 2) * lh));
   ctx.restore();
+  drawVideoBox(ctx, video, t, theme);
 }
 
-function sceneGrid(ctx, scene, t, theme) {
-  ctx.fillStyle = theme.accent;
-  ctx.fillRect(0, 0, W, H);
-  grid(ctx, theme, 90);
-
-  const chips = (scene.keywords || []).slice(0, 6);
-  if (!chips.length) chips.push(...tokenize(scene.text).slice(0, 4));
-
-  ctx.save();
-  ctx.font = `900 52px ${FONTS.display}`;
-  ctx.textAlign = 'center';
-  ctx.direction = 'rtl';
-  ctx.fillStyle = theme.ink;
-  const head = fitFont(ctx, scene.title || scene.text, { maxWidth: W - 220, maxLines: 1, start: 52, min: 34, weight: 900, family: FONTS.display });
-  ctx.font = `900 ${head.size}px ${FONTS.display}`;
-  ctx.fillText(head.lines[0] || '', W / 2, 330);
-  ctx.restore();
-
+function sceneGrid(ctx, scene, t, theme, video) {
+  boxShell(ctx, theme, theme.paper, easeOut(t / 0.3));
+  const chips = (scene.keywords || []).slice(0, 4);
+  if (!chips.length) chips.push(...tokenize(scene.text).slice(0, 3));
   const cols = 2;
   const rows = Math.ceil(chips.length / cols);
-  const cw = 400, chh = 236, gap = 40;
-  const totalW = cols * cw + (cols - 1) * gap;
+  const cw = 420, chh = rows > 1 ? 260 : 300, gap = 34;
+  const totalW = cols * cw + gap;
   const startX = W / 2 + totalW / 2;
-  const startY = 430 + (3 - rows) * 40;
-
+  const startY = TOP.y + TOP.h / 2 - (rows * (chh + gap) - gap) / 2;
   chips.forEach((c, i) => {
     const col = i % cols;
     const row = Math.floor(i / cols);
     const x = startX - (col + 1) * cw - col * gap;
     const y = startY + row * (chh + gap);
-    const p = easeOutBack((t - 0.06 - i * 0.09) / 0.4);
+    const p = easeOutBack((t - 0.05 - i * 0.09) / 0.38);
     if (p <= 0) return;
-    const isAccent = i === chips.length - 1 && chips.length > 2;
+    const isAccent = i === chips.length - 1;
     ctx.save();
     ctx.globalAlpha = clamp01(p);
     ctx.translate(x + cw / 2, y + chh / 2);
-    ctx.scale(0.9 + 0.1 * p, 0.9 + 0.1 * p);
-    ctx.fillStyle = isAccent ? theme.ink : theme.paper;
-    rr(ctx, -cw / 2, -chh / 2, cw, chh, 30);
-    ctx.fill();
-    if (!isAccent) { ctx.strokeStyle = theme.ink; ctx.lineWidth = 3; ctx.stroke(); }
-    ctx.font = `900 58px ${FONTS.display}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.direction = 'rtl';
-    ctx.fillStyle = isAccent ? theme.paper : theme.ink;
-    const fitted = fitFont(ctx, c, { maxWidth: cw - 50, maxLines: 2, start: 58, min: 30, weight: 900, family: FONTS.display });
-    ctx.font = `900 ${fitted.size}px ${FONTS.display}`;
-    fitted.lines.forEach((line, li) => {
-      ctx.fillText(line, 0, (li - (fitted.lines.length - 1) / 2) * fitted.size * 1.15);
-    });
+    ctx.scale(0.92 + 0.08 * p, 0.92 + 0.08 * p);
+    ctx.fillStyle = isAccent ? theme.accent : '#FFFFFF';
+    rr(ctx, -cw / 2, -chh / 2, cw, chh, 30); ctx.fill();
+    if (!isAccent) { ctx.strokeStyle = theme.ink; ctx.lineWidth = 4; ctx.stroke(); }
+    ctx.font = `900 66px ${FONTS.display}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.direction = 'rtl';
+    ctx.fillStyle = isAccent ? theme.onAccent : theme.ink;
+    const f = fitFont(ctx, c, { maxWidth: cw - 50, maxLines: 2, start: 66, min: 34, weight: 900, family: FONTS.display });
+    ctx.font = `900 ${f.size}px ${FONTS.display}`;
+    f.lines.forEach((line, li) => ctx.fillText(line, 0, (li - (f.lines.length - 1) / 2) * f.size * 1.12));
     ctx.restore();
   });
+  drawVideoBox(ctx, video, t, theme);
 }
 
-function sceneList(ctx, scene, t, theme) {
-  ctx.fillStyle = theme.ink;
-  ctx.fillRect(0, 0, W, H);
-  grid(ctx, theme, 120);
-
-  const items = (scene.items && scene.items.length ? scene.items : [{ text: scene.text, start: scene.start, end: scene.end }]).slice(0, 6);
-  const cw = W - 140;
-  const rowH = items.length <= 3 ? 190 : items.length === 4 ? 175 : 160;
-  const chh = Math.min(1420, 300 + (items.length - 1) * rowH + 140);
-  const cx = 70, cy = (H - chh) / 2;
-
-  const p0 = easeOut(t / 0.3);
+function sceneList(ctx, scene, t, theme, video) {
+  boxShell(ctx, theme, theme.paper, easeOut(t / 0.3));
+  const items = (scene.items && scene.items.length ? scene.items : [{ text: scene.text, start: scene.start, end: scene.end }]).slice(0, 5);
+  const head = /خطو/.test(scene.text || '') ? 'الخطوات' : 'النقاط';
   ctx.save();
-  ctx.globalAlpha = p0;
-  ctx.translate(0, (1 - p0) * 60);
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  rr(ctx, cx + 16, cy + 20, cw, chh, 44); ctx.fill();
-  ctx.fillStyle = theme.paper;
-  rr(ctx, cx, cy, cw, chh, 44); ctx.fill();
-  ctx.restore();
-
-  // window dots
-  [theme.accent, theme.accentDeep, theme.ink].forEach((c, i) => {
-    ctx.fillStyle = c;
-    ctx.beginPath();
-    ctx.arc(cx + cw - 58 - i * 40, cy + 52, 12, 0, Math.PI * 2);
-    ctx.fill();
-  });
-
-  // header title
-  ctx.save();
-  ctx.font = `900 50px ${FONTS.display}`;
+  ctx.font = `900 46px ${FONTS.display}`;
   ctx.textAlign = 'right';
   ctx.direction = 'rtl';
-  ctx.fillStyle = theme.ink;
-  const headText = /خطو/.test(scene.text || '') ? 'الخطوات' : 'النقاط';
-  const head = fitFont(ctx, headText, { maxWidth: cw - 240, maxLines: 1, start: 50, min: 30, weight: 900, family: FONTS.display });
-  ctx.font = `900 ${head.size}px ${FONTS.display}`;
-  ctx.fillText(head.lines[0] || '', cx + cw - 40, cy + 190);
+  ctx.fillStyle = theme.accentDeep;
+  ctx.fillText(head, TOP.x + TOP.w - 46, TOP.y + 96);
   ctx.fillStyle = theme.accent;
-  const hw = Math.min(300, ctx.measureText(head.lines[0] || '').width);
-  rr(ctx, cx + cw - 40 - hw, cy + 208, hw, 10, 5);
+  rr(ctx, TOP.x + TOP.w - 46 - 190, TOP.y + 112, 190, 10, 5);
   ctx.fill();
   ctx.restore();
 
-  const top = cy + 290;
+  const top = TOP.y + 168;
+  const rowH = Math.min(150, (TOP.h - 210) / Math.max(items.length, 1));
   items.forEach((item, i) => {
     const y = top + i * rowH;
     const local = t + scene.start;
@@ -741,187 +700,91 @@ function sceneList(ctx, scene, t, theme) {
     const isActive = local >= item.start && local <= item.end;
     ctx.save();
     ctx.globalAlpha = appear;
-    ctx.translate((1 - appear) * 60, 0);
+    ctx.translate((1 - appear) * 50, 0);
     if (isActive) {
-      ctx.fillStyle = theme.accentSoft;
-      rr(ctx, cx + 28, y - rowH * 0.34, cw - 56, rowH * 0.86, 22);
+      ctx.fillStyle = theme.paperSoft;
+      rr(ctx, TOP.x + 24, y - rowH * 0.34, TOP.w - 48, rowH * 0.84, 22);
       ctx.fill();
     }
     ctx.fillStyle = theme.accent;
     ctx.beginPath();
-    ctx.arc(cx + cw - 82, y, 32, 0, Math.PI * 2);
+    ctx.arc(TOP.x + TOP.w - 76, y, 30, 0, Math.PI * 2);
     ctx.fill();
-    ctx.font = `900 34px ${FONTS.display}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    ctx.font = `900 32px ${FONTS.display}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = theme.onAccent;
-    ctx.fillText(String(i + 1), cx + cw - 82, y + 2);
-
-    ctx.font = `700 40px ${FONTS.body}`;
-    ctx.textAlign = 'right';
-    ctx.direction = 'rtl';
+    ctx.fillText(String(i + 1), TOP.x + TOP.w - 76, y + 2);
+    ctx.font = `700 44px ${FONTS.body}`;
+    ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic'; ctx.direction = 'rtl';
     ctx.fillStyle = theme.ink;
-    const lines = wrapLines(ctx, item.text, cw - 240, 2);
-    lines.forEach((line, li) => {
-      ctx.fillText(line, cx + cw - 140, y - (lines.length - 1) * 22 + li * 48 + 4);
-    });
+    const lines = wrapLines(ctx, item.text, TOP.w - 230, 2);
+    lines.forEach((line, li) => ctx.fillText(line, TOP.x + TOP.w - 130, y - (lines.length - 1) * 24 + li * 52 + 4));
     ctx.restore();
   });
+  drawVideoBox(ctx, video, t, theme);
 }
 
-function sceneQuote(ctx, scene, t, theme) {
-  ctx.fillStyle = theme.ink;
-  ctx.fillRect(0, 0, W, H);
+function sceneQuote(ctx, scene, t, theme, video) {
+  boxShell(ctx, theme, theme.ink, easeOut(t / 0.3));
   ctx.save();
+  ctx.globalAlpha = easeOut(t / 0.4) * 0.9;
   ctx.fillStyle = theme.accent;
-  ctx.globalAlpha = 0.18;
-  grid(ctx, theme, 140);
+  ctx.font = `900 200px ${FONTS.display}`;
+  ctx.textAlign = 'right'; ctx.direction = 'rtl';
+  ctx.fillText('”', TOP.x + TOP.w - 50, TOP.y + 260);
   ctx.restore();
-
-  const p = easeOut(t / 0.4);
-  ctx.save();
-  ctx.globalAlpha = p;
-  ctx.fillStyle = theme.accent;
-  ctx.font = `900 260px ${FONTS.display}`;
-  ctx.textAlign = 'right';
-  ctx.direction = 'rtl';
-  ctx.fillText('”', W - 130, 620);
-  ctx.restore();
-
-  const { size, lines } = fitFont(ctx, scene.text, {
-    maxWidth: W - 220, maxLines: 5, start: 96, min: 48, weight: 700, family: FONTS.body,
-  });
-  ctx.save();
-  ctx.font = `700 ${size}px ${FONTS.body}`;
-  ctx.textAlign = 'right';
-  ctx.direction = 'rtl';
-  ctx.fillStyle = theme.paper;
+  const { size, lines } = fitFont(ctx, scene.text, { maxWidth: TOP.w - 140, maxLines: 5, start: 78, min: 40, weight: 700, family: FONTS.body });
   const lh = size * 1.5;
-  const startY = 780;
-  lines.forEach((line, i) => {
-    const lp = easeOut((t - 0.08 - i * 0.08) / 0.4);
-    if (lp <= 0) return;
-    ctx.globalAlpha = lp;
-    ctx.fillText(line, W - 110, startY + i * lh + (1 - lp) * 30);
-  });
-  ctx.restore();
+  const baseY = TOP.y + TOP.h / 2 - ((lines.length - 1) * lh) / 2 + size * 0.4;
+  topText(ctx, lines, { size, color: theme.paper, weight: 700, family: FONTS.body, t, baseY, lh: 1.5, align: 'right', cx: TOP.x + TOP.w - 70 });
+  drawVideoBox(ctx, video, t, theme);
 }
 
 function sceneTalking(ctx, scene, t, theme, video, project, time) {
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, W, H);
-  const d = Math.max(0.1, scene.end - scene.start);
-  const zoom = 1.02 + 0.05 * (t / d);
-  drawVideoCover(ctx, video, { zoom });
-
-  // bottom gradient for caption legibility
-  const g = ctx.createLinearGradient(0, H * 0.5, 0, H);
-  g.addColorStop(0, 'rgba(0,0,0,0)');
-  g.addColorStop(0.55, 'rgba(0,0,0,0.45)');
-  g.addColorStop(1, 'rgba(0,0,0,0.86)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, H * 0.5, W, H * 0.5);
-
-  // overall progress
-  const prog = clamp01(time / (project.duration || 1));
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  ctx.fillRect(0, 0, W, 10);
-  ctx.fillStyle = theme.accent;
-  ctx.fillRect(W - prog * W, 0, prog * W, 10);
-
-  // keyword chips
-  const chips = (scene.keywords || []).slice(0, 2);
-  ctx.save();
-  ctx.font = `700 36px ${FONTS.body}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.direction = 'rtl';
-  chips.forEach((c, i) => {
-    const p = easeOut((t - 0.2 - i * 0.14) / 0.35);
-    if (p <= 0) return;
-    const w = ctx.measureText(c).width + 52;
-    const x = W - 90 - w;
-    const y = 150 + i * 84 - (1 - p) * 24;
-    ctx.globalAlpha = p;
-    ctx.fillStyle = theme.accent;
-    rr(ctx, x, y, w, 64, 32); ctx.fill();
-    ctx.fillStyle = theme.onAccent;
-    ctx.fillText(c, x + w / 2, y + 34);
-    ctx.globalAlpha = 1;
-  });
-  ctx.restore();
-
-  const chunks = captionChunks(scene.words || []);
-  if (chunks.length) {
-    let chunk = chunks[chunks.length - 1];
-    for (const c of chunks) if (time >= c.start - 0.05) chunk = c;
-    drawKaraoke(ctx, chunk, time, theme);
-  }
+  boxShell(ctx, theme, theme.paper, easeOut(t / 0.3));
+  topKaraoke(ctx, scene, time, theme, { color: theme.ink, hiBg: theme.accent, hiFg: theme.onAccent });
+  drawVideoBox(ctx, video, t, theme);
 }
 
-function sceneOutro(ctx, scene, t, theme) {
-  ctx.fillStyle = theme.accent;
-  ctx.fillRect(0, 0, W, H);
-  grid(ctx, theme, 96);
-
-  const { size, lines } = fitFont(ctx, scene.text, {
-    maxWidth: W - 180, maxLines: 4, start: 110, min: 50, weight: 900, family: FONTS.display,
-  });
-  ctx.save();
-  ctx.font = `900 ${size}px ${FONTS.display}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.direction = 'rtl';
-  ctx.fillStyle = theme.ink;
-  const lh = size * 1.2;
-  lines.forEach((line, i) => {
-    const p = easeOut((t - 0.1 - i * 0.1) / 0.4);
-    if (p <= 0) return;
-    ctx.globalAlpha = p;
-    ctx.fillText(line, W / 2, H / 2 + (i - (lines.length - 1) / 2) * lh + (1 - p) * 40);
-  });
-  ctx.restore();
-
-  const bp = easeOut((t - 0.5) / 0.4);
+function sceneOutro(ctx, scene, t, theme, video) {
+  boxShell(ctx, theme, theme.ink, easeOut(t / 0.3));
+  const { size, lines } = fitFont(ctx, scene.text, { maxWidth: TOP.w - 130, maxLines: 4, start: 92, min: 46, weight: 900, family: FONTS.display });
+  const lh = size * 1.22;
+  const baseY = TOP.y + TOP.h / 2 - ((lines.length - 1) * lh) / 2 + size * 0.34 - 40;
+  topText(ctx, lines, { size, color: theme.paper, t, baseY });
+  const bp = easeOut((t - 0.45) / 0.4);
   if (bp > 0) {
     ctx.save();
     ctx.globalAlpha = bp;
-    ctx.fillStyle = theme.ink;
-    rr(ctx, W / 2 - 190, H - 420, 380, 92, 46); ctx.fill();
-    ctx.font = `700 40px ${FONTS.body}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.direction = 'rtl';
-    ctx.fillStyle = theme.paper;
-    ctx.fillText('ستوديو برتقالي', W / 2, H - 372);
+    ctx.fillStyle = theme.accent;
+    rr(ctx, W / 2 - 200, TOP.y + TOP.h - 150, 400, 84, 42);
+    ctx.fill();
+    ctx.font = `700 38px ${FONTS.body}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.direction = 'rtl';
+    ctx.fillStyle = theme.onAccent;
+    ctx.fillText('ستوديو برتقالي', W / 2, TOP.y + TOP.h - 106);
     ctx.restore();
   }
+  drawVideoBox(ctx, video, t, theme);
 }
 
 const RENDERERS = {
-  hook: sceneHook,
-  title: sceneTitle,
-  grid: sceneGrid,
-  list: sceneList,
-  quote: sceneQuote,
-  talking: sceneTalking,
-  outro: sceneOutro,
+  hook: sceneHook, title: sceneTitle, grid: sceneGrid, list: sceneList,
+  quote: sceneQuote, talking: sceneTalking, outro: sceneOutro,
 };
 
 function drawScene(ctx, scene, tLocal, theme, video, project, time) {
   const fn = RENDERERS[scene.type] || RENDERERS.talking;
-  if (scene.type === 'talking') {
-    fn(ctx, scene, tLocal, theme, video, project, time);
-    return;
-  }
-  const d = Math.max(0.4, scene.end - scene.start);
-  const k = 1 + 0.028 * Math.min(1, tLocal / d);
-  ctx.save();
-  ctx.translate(W / 2, H / 2);
-  ctx.scale(k, k);
-  ctx.translate(-W / 2, -H / 2);
+  ctx.fillStyle = theme.accent;
+  ctx.fillRect(0, 0, W, H);
+  grid(ctx, theme, 108, 1);
+  // overall progress, right to left
+  const prog = clamp01(time / (project.duration || 1));
+  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  ctx.fillRect(0, H - 14, W, 14);
+  ctx.fillStyle = theme.ink;
+  ctx.fillRect(W - prog * W, H - 14, prog * W, 14);
   fn(ctx, scene, tLocal, theme, video, project, time);
-  ctx.restore();
 }
 
 function sceneAt(project, time) {
@@ -943,16 +806,16 @@ function renderFrame(ctx, project, theme, video, time) {
     ctx.fillRect(0, 0, W, H);
     ctx.save();
     if (scene.trans === 'slide') {
-      const off = (1 - p) * 220;
+      const off = (1 - p) * 240;
       ctx.translate(0, off);
       drawScene(ctx, scene, tLocal, theme, video, project, time);
       ctx.restore();
       ctx.fillStyle = theme.accent;
-      ctx.fillRect(0, off - 16, W, 16);
+      ctx.fillRect(0, off - 18, W, 18);
     } else if (scene.trans === 'zoom') {
-      ctx.globalAlpha = 0.4 + 0.6 * p;
+      ctx.globalAlpha = 0.35 + 0.65 * p;
       ctx.translate(W / 2, H / 2);
-      const s = 1.08 - 0.08 * p;
+      const s = 1.07 - 0.07 * p;
       ctx.scale(s, s);
       ctx.translate(-W / 2, -H / 2);
       drawScene(ctx, scene, tLocal, theme, video, project, time);
@@ -965,12 +828,11 @@ function renderFrame(ctx, project, theme, video, time) {
       drawScene(ctx, scene, tLocal, theme, video, project, time);
       ctx.restore();
       ctx.fillStyle = theme.accent;
-      ctx.fillRect(W - w - 10, 0, 10, H);
+      ctx.fillRect(W - w - 12, 0, 12, H);
     }
     ctx.restore();
     return;
   }
-
   drawScene(ctx, scene, tLocal, theme, video, project, time);
   ctx.restore();
 }
@@ -1281,7 +1143,7 @@ class Transcriber {
     return this._ask({ type: 'load', model });
   }
 
-  transcribe(pcm, { language = 'ar', model = 'base' } = {}) {
+  transcribe(pcm, { language = 'ar', model = 'small' } = {}) {
     const copy = pcm.slice(0);
     return this._ask({ type: 'transcribe', audio: copy, language, model }, [copy.buffer]);
   }
@@ -1312,6 +1174,7 @@ const el = {
   cardText: $('#card-text'),
   transcript: $('#transcript'),
   btnBuild: $('#btnBuild'),
+  reviewed: $('#reviewed'),
   cardEdit: $('#card-edit'),
   themes: $('#themes'),
   scenes: $('#scenes'),
@@ -1468,7 +1331,7 @@ el.btnAnalyze.addEventListener('click', async () => {
     transcriber.onProgress = overall;
 
     const language = el.lang.value;
-    const model = el.model.value;
+    const model = el.model.value === 'large' ? 'large' : 'small';
     setProgress(el.asrProgress, 12, model === 'small' ? 'بنسمع الفيديو (دقة أعلى، بياخد وقت)…' : 'بنسمع الفيديو…');
     const res = await transcriber.transcribe(pcm, { language, model });
     const text = (res.text || '').trim();
@@ -1479,6 +1342,8 @@ el.btnAnalyze.addEventListener('click', async () => {
     setTimeout(() => hideProgress(el.asrProgress), 700);
 
     el.transcript.value = text || '';
+    el.reviewed.checked = false;
+    el.btnBuild.disabled = true;
     el.cardText.classList.remove('hidden');
     if (!text) {
       note('مسمعتش كلام واضح في الفيديو. اكتب الكلام اللي بتقوله تحت وأنا هعمل المونتاج عليه.');
@@ -1528,6 +1393,14 @@ function scenesUI() {
     el.scenes.append(row);
   });
 }
+
+el.reviewed.addEventListener('change', () => {
+  el.btnBuild.disabled = !el.reviewed.checked;
+});
+
+el.transcript.addEventListener('input', () => {
+  if (el.reviewed.checked) return;
+});
 
 el.btnBuild.addEventListener('click', async () => {
   if (!state.duration || !isFinite(state.duration)) {
@@ -1719,3 +1592,16 @@ el.btnExport.addEventListener('click', async () => {
 
 waitFonts();
 note('');
+
+// Real libraries for the parts that are easy to get subtly wrong: easing
+// curves (d3-ease) and Arabic/Unicode line breaking (linebreak, UAX #14).
+(async () => {
+  try {
+    const d3 = await import('https://cdn.jsdelivr.net/npm/d3-ease@3/+esm');
+    setEasing(d3.easeCubicOut, d3.easeBackOut);
+  } catch (e) { /* keep local curves */ }
+  try {
+    const m = await import('https://cdn.jsdelivr.net/npm/linebreak@1/+esm');
+    setLineBreaker(m.default || m.LineBreaker || m);
+  } catch (e) { /* keep whitespace wrapping */ }
+})();
