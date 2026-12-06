@@ -595,7 +595,7 @@ function topKaraoke(ctx, scene, time, theme, { size = 66, color, hiBg, hiFg, max
     const act = placed.find((p) => p.w === active);
     if (act) {
       ctx.fillStyle = hiBg;
-      rr(ctx, act.x - 12, y - fs * 0.88, act.ww + 24, fs * 1.18, 14);
+      rr(ctx, act.x - 8, y - fs * 0.86, act.ww + 16, fs * 1.14, 14);
       ctx.fill();
     }
     placed.forEach((p) => {
@@ -643,36 +643,57 @@ function sceneTitle(ctx, scene, t, theme, video) {
 
 function sceneGrid(ctx, scene, t, theme, video) {
   boxShell(ctx, theme, theme.paper, easeOut(t / 0.3));
-  const chips = (scene.keywords || []).slice(0, 4);
-  if (!chips.length) chips.push(...tokenize(scene.text).slice(0, 3));
-  const cols = 2;
-  const rows = Math.ceil(chips.length / cols);
-  const cw = 420, chh = rows > 1 ? 260 : 300, gap = 34;
-  const totalW = cols * cw + gap;
-  const startX = W / 2 + totalW / 2;
-  const startY = TOP.y + TOP.h / 2 - (rows * (chh + gap) - gap) / 2;
-  chips.forEach((c, i) => {
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const x = startX - (col + 1) * cw - col * gap;
-    const y = startY + row * (chh + gap);
-    const p = easeOutBack((t - 0.05 - i * 0.09) / 0.38);
-    if (p <= 0) return;
-    const isAccent = i === chips.length - 1;
-    ctx.save();
-    ctx.globalAlpha = clamp01(p);
-    ctx.translate(x + cw / 2, y + chh / 2);
-    ctx.scale(0.92 + 0.08 * p, 0.92 + 0.08 * p);
-    ctx.fillStyle = isAccent ? theme.accent : '#FFFFFF';
-    rr(ctx, -cw / 2, -chh / 2, cw, chh, 30); ctx.fill();
-    if (!isAccent) { ctx.strokeStyle = theme.ink; ctx.lineWidth = 4; ctx.stroke(); }
-    ctx.font = `900 66px ${FONTS.display}`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.direction = 'rtl';
-    ctx.fillStyle = isAccent ? theme.onAccent : theme.ink;
-    const f = fitFont(ctx, c, { maxWidth: cw - 50, maxLines: 2, start: 66, min: 34, weight: 900, family: FONTS.display });
-    ctx.font = `900 ${f.size}px ${FONTS.display}`;
-    f.lines.forEach((line, li) => ctx.fillText(line, 0, (li - (f.lines.length - 1) / 2) * f.size * 1.12));
-    ctx.restore();
+  // Dense word block: every word of the sentence sits on screen at once and
+  // the word being spoken lights up. Only words he actually said.
+  const words = (scene.words && scene.words.length ? scene.words : tokenize(scene.text).map((w) => ({ w, s: -1, e: -1 })));
+  if (!words.length) { drawVideoBox(ctx, video, t, theme); return; }
+  const local = t + scene.start;
+  let active = -1;
+  words.forEach((w, i) => { if (local >= w.s - 0.03) active = i; });
+
+  const maxW = TOP.w - 90;
+  const padX = 26, gap = 16, padY = 18;
+  let fs = 56, lines = [], chipH = 0;
+  for (let guard = 0; guard < 10; guard++) {
+    ctx.font = `900 ${fs}px ${FONTS.display}`;
+    lines = [];
+    let cur = [], width = 0;
+    for (const w of words) {
+      const ww = ctx.measureText(w.w).width + padX * 2;
+      if (cur.length && width + gap + ww > maxW) { lines.push({ cur, width }); cur = []; width = 0; }
+      width += (cur.length ? gap : 0) + ww;
+      cur.push(w);
+    }
+    if (cur.length) lines.push({ cur, width });
+    chipH = fs + padY * 2;
+    const totalH = lines.length * (chipH + gap) - gap;
+    if (totalH <= TOP.h - 90) break;
+    fs -= 4;
+  }
+  const totalH = lines.length * (chipH + gap) - gap;
+  let y = TOP.y + TOP.h / 2 - totalH / 2;
+  let idx = 0;
+  lines.forEach((line) => {
+    let x = W / 2 + line.width / 2;
+    line.cur.forEach((w) => {
+      const ww = ctx.measureText(w.w).width + padX * 2;
+      const cx = x - ww / 2;
+      const isOn = idx === active;
+      const done = active >= 0 && idx < active;
+      ctx.save();
+      ctx.fillStyle = isOn ? theme.accent : (done ? theme.paperSoft : '#FFFFFF');
+      rr(ctx, cx - ww / 2, y, ww, chipH, 18);
+      ctx.fill();
+      if (!isOn) { ctx.strokeStyle = 'rgba(26,20,16,0.16)'; ctx.lineWidth = 3; ctx.stroke(); }
+      ctx.font = `900 ${fs}px ${FONTS.display}`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.direction = 'rtl';
+      ctx.fillStyle = isOn ? theme.onAccent : (done ? theme.ink : 'rgba(26,20,16,0.62)');
+      ctx.fillText(w.w, cx, y + chipH / 2 + 2);
+      ctx.restore();
+      x -= ww + gap;
+      idx++;
+    });
+    y += chipH + gap;
   });
   drawVideoBox(ctx, video, t, theme);
 }
@@ -694,20 +715,31 @@ function sceneList(ctx, scene, t, theme, video) {
 
   const top = TOP.y + 168;
   const rowH = Math.min(150, (TOP.h - 210) / Math.max(items.length, 1));
+
+  // the highlight slides from the previous item to the current one
+  const localNow = t + scene.start;
+  let actIdx = -1;
+  items.forEach((item, i) => { if (localNow >= item.start) actIdx = i; });
+  if (actIdx >= 0) {
+    const it = items[actIdx];
+    const prevY = actIdx > 0 ? top + (actIdx - 1) * rowH : top;
+    const k = clamp01((localNow - it.start) / 0.3);
+    const hy = prevY + (top + actIdx * rowH - prevY) * (k * k * (3 - 2 * k));
+    ctx.save();
+    ctx.fillStyle = theme.paperSoft;
+    rr(ctx, TOP.x + 24, hy - rowH * 0.34, TOP.w - 48, rowH * 0.84, 22);
+    ctx.fill();
+    ctx.restore();
+  }
+
   items.forEach((item, i) => {
     const y = top + i * rowH;
     const local = t + scene.start;
-    const appear = clamp01((local - item.start) / 0.35 + 0.35);
+    // every row is on screen from the start; only the highlight moves
+    const appear = clamp01((t - 0.04 - i * 0.06) / 0.3);
     if (appear <= 0) return;
-    const isActive = local >= item.start && local <= item.end;
     ctx.save();
     ctx.globalAlpha = appear;
-    ctx.translate((1 - appear) * 50, 0);
-    if (isActive) {
-      ctx.fillStyle = theme.paperSoft;
-      rr(ctx, TOP.x + 24, y - rowH * 0.34, TOP.w - 48, rowH * 0.84, 22);
-      ctx.fill();
-    }
     ctx.fillStyle = theme.accent;
     ctx.beginPath();
     ctx.arc(TOP.x + TOP.w - 76, y, 30, 0, Math.PI * 2);
