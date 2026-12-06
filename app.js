@@ -598,11 +598,12 @@ function topKaraoke(ctx, scene, time, theme, { size = 66, color, hiBg, hiFg, max
       // sits on the glyphs at any frame someone screenshots
       const m = ctx.measureText(act.w.w);
       const cx = act.x + act.ww / 2;
-      const pad = 10;
-      const inkL = m.actualBoundingBoxLeft || act.ww / 2;
-      const inkR = m.actualBoundingBoxRight || act.ww / 2;
+      const pad = 12;
+      // ink width is symmetric around the drawn centre whichever way the
+      // engine attributes the bearings, so the pill hugs the glyphs
+      const inkW = (m.actualBoundingBoxLeft + m.actualBoundingBoxRight) || act.ww;
       ctx.fillStyle = hiBg;
-      rr(ctx, cx - inkL - pad, y - fs * 0.86, inkL + inkR + pad * 2, fs * 1.14, 14);
+      rr(ctx, cx - inkW / 2 - pad, y - fs * 0.86, inkW + pad * 2, fs * 1.14, 14);
       ctx.fill();
     }
     placed.forEach((p) => {
