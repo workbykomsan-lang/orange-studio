@@ -599,9 +599,11 @@ function topKaraoke(ctx, scene, time, theme, { size = 66, color, hiBg, hiFg, max
       ctx.fill();
     }
     placed.forEach((p) => {
-      ctx.textAlign = 'left';
+      // centre each word on its own box so the highlight and the glyphs
+      // always share the same origin, whatever the bidi run does
+      ctx.textAlign = 'center';
       ctx.fillStyle = p === act ? hiFg : color;
-      ctx.fillText(p.w.w, p.x, y);
+      ctx.fillText(p.w.w, p.x + p.ww / 2, y);
     });
   });
   ctx.restore();
