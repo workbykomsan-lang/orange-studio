@@ -890,6 +890,14 @@ function drawScene(ctx, scene, tLocal, theme, video, project, time) {
   ctx.fillStyle = theme.ink;
   ctx.fillRect(W - prog * W, H - 14, prog * W, 14);
   const isTalking = scene.type === 'talking' || !RENDERERS[scene.type];
+  // transition: every cut lands with a short punch-in so cuts read as edits,
+  // not as swaps
+  const tp = clamp01(tLocal / 0.26);
+  const punch = 1 + 0.045 * (1 - tp) * (1 - tp);
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(punch, punch);
+  ctx.translate(-W / 2, -H / 2);
   if (BOT) {
     if (isTalking) bottomSentence(ctx, scene, time, theme, false);
     else {
@@ -905,6 +913,14 @@ function drawScene(ctx, scene, tLocal, theme, video, project, time) {
     }
   }
   drawVideoBox(ctx, video, tLocal, theme);
+  ctx.restore();
+  if (tp < 1) {
+    ctx.save();
+    ctx.globalAlpha = 0.12 * (1 - tp);
+    ctx.fillStyle = theme.accent;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
 }
 
 function sceneAt(project, time) {
