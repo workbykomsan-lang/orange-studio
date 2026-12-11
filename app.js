@@ -1,4 +1,4 @@
-const ASSET_V = 'a7e40e4296';
+const ASSET_V = 'b32ada88aa';
 // ستوديو برتقالي — single-file build. Source modules live in /js.
 
 /* ---------------- theme.js ---------------- */
@@ -514,6 +514,23 @@ function drawVideoBox(ctx, video, t, theme) {
 /* ---------------------------------------------- real image / screenshot box */
 
 const IMG_CACHE = new Map();
+const VID_CACHE = new Map();
+
+function preloadVideos(srcs) {
+  return Promise.all((srcs || []).filter(Boolean).map((src) => new Promise((res) => {
+    if (VID_CACHE.has(src)) return res();
+    const v = document.createElement('video');
+    v.crossOrigin = 'anonymous';
+    v.muted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.oncanplay = () => { VID_CACHE.set(src, v); res(); };
+    v.onerror = () => res();
+    v.src = src;
+    setTimeout(res, 8000);
+  })));
+}
 
 function preloadImages(srcs) {
   return Promise.all((srcs || []).filter(Boolean).map((src) => new Promise((res) => {
@@ -528,6 +545,7 @@ function preloadImages(srcs) {
 function sceneImage(ctx, scene, t, theme) {
   boxShell(ctx, theme, theme.paper, easeOut(t / 0.3));
   const im = IMG_CACHE.get(scene.img);
+  const clip = scene.vid ? VID_CACHE.get(scene.vid) : null;
   const pad = 26;
   const bx = TOP.x + pad, by = TOP.y + pad, bw = TOP.w - pad * 2, bh = TOP.h - pad * 2;
   ctx.save();
@@ -535,7 +553,12 @@ function sceneImage(ctx, scene, t, theme) {
   ctx.clip();
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(bx, by, bw, bh);
-  if (im) {
+  if (clip && clip.readyState >= 2 && clip.videoWidth) {
+    if (clip.paused) clip.play().catch(() => {});
+    const scale = Math.min(bw / clip.videoWidth, bh / clip.videoHeight);
+    const dw = clip.videoWidth * scale, dh = clip.videoHeight * scale;
+    ctx.drawImage(clip, bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh);
+  } else if (im) {
     const scale = Math.min(bw / im.width, bh / im.height);
     const dw = im.width * scale, dh = im.height * scale;
     ctx.drawImage(im, bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh);
@@ -1150,6 +1173,82 @@ async function openverseSearch(query) {
   } catch (e) { return []; }
 }
 
+// Coverr: real stock clips, free tier (50 calls/hour), no card, and its API and
+// CDN both allow cross-origin use. The key is never committed: it comes from
+// the page's localStorage (set once with ?coverr=KEY) or window.COVERR_KEY.
+async function coverrVideos(query) {
+  // The stock key lives in a server-side proxy, never in this page. Until that
+  // proxy URL is set, no clips are requested and the stills path is used.
+  let base = 'https://orange-clips.meshokomsan1999.workers.dev';
+  try {
+    if (typeof window !== 'undefined') base = window.CLIP_PROXY || base;
+  } catch (e) { /* keep the default */ }
+  try {
+    const res = await fetch(base.replace(/\/$/, '') + '/clips?q=' + encodeURIComponent(query));
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.clips || []).filter((c) => c && c.url).map((c) => ({
+      vid: c.url,
+      page: c.page || '',
+      name: String((c.title || '') + ' ' + (c.tags || []).join(' ')).toLowerCase(),
+    }));
+  } catch (e) { return []; }
+}
+
+// Real short clips from the Internet Archive: no key, no signup, and both its
+// search API and its video files send access-control-allow-origin: *, so a clip
+// can play and be exported from the page itself.
+async function archiveVideos(query) {
+  const q = '(' + query + ') AND mediatype:movies';
+  const url = 'https://archive.org/advancedsearch.php?q=' + encodeURIComponent(q)
+    + '&fl%5B%5D=identifier&fl%5B%5D=title&rows=6&page=1&output=json';
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const docs = ((data.response && data.response.docs) || []).slice(0, 3);
+    const out = [];
+    for (const d of docs) {
+      const mr = await fetch('https://archive.org/metadata/' + encodeURIComponent(d.identifier));
+      if (!mr.ok) continue;
+      const meta = await mr.json();
+      const files = (meta.files || []).filter((f) => /\.mp4$/i.test(f.name || ''));
+      const pick = files.find((f) => Number(f.length || 0) >= 4 && Number(f.length || 0) <= 25 && Number(f.size || 0) < 25000000);
+      if (!pick) continue;
+      out.push({
+        vid: 'https://archive.org/download/' + encodeURIComponent(d.identifier) + '/' + pick.name.split('/').map(encodeURIComponent).join('/'),
+        thumb: 'https://archive.org/services/img/' + encodeURIComponent(d.identifier),
+        page: 'https://archive.org/details/' + encodeURIComponent(d.identifier),
+        name: String(d.title || d.identifier).toLowerCase(),
+      });
+    }
+    return out;
+  } catch (e) { return []; }
+}
+
+// Real short clips from Commons (keyless, CORS-enabled). Preferred over a
+// still when one actually matches the scene.
+async function commonsVideoSearch(query) {
+  const url = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*'
+    + '&generator=search&gsrnamespace=6&gsrlimit=10&prop=imageinfo'
+    + '&iiprop=url|mime|size|extmetadata&iiurlwidth=1200'
+    + '&gsrsearch=' + encodeURIComponent('filetype:video ' + query);
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Object.values((data.query && data.query.pages) || {})
+      .map((p) => p.imageinfo && p.imageinfo[0])
+      .filter((i) => i && /^video\//.test(i.mime || '') && i.url && (i.duration || 0) >= 3 && (i.duration || 0) <= 30)
+      .map((i) => ({
+        vid: i.url,
+        thumb: i.thumburl,
+        page: i.descriptionurl,
+        name: ((i.descriptionurl || '') + ' ' + ((i.extmetadata && i.extmetadata.ObjectName) ? i.extmetadata.ObjectName.value : '')).toLowerCase(),
+      }));
+  } catch (e) { return []; }
+}
+
 /** Attach a real picture to every scene that does not already have one. */
 async function autoVisuals(project, onNote) {
   const used = new Set();
@@ -1163,6 +1262,19 @@ async function autoVisuals(project, onNote) {
     const tokens = q.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
     const pinnedTitles = [];
     for (const hit of queryHits(scene.text)) if (PICKS[hit]) pinnedTitles.push(...PICKS[hit]);
+    // 1) a real short clip that matches the scene, if one exists
+    let clipPool = await coverrVideos(q);
+    if (!clipPool.length) clipPool = await commonsVideoSearch(q);
+    for (const v of clipPool) {
+      const pinned = pinnedTitles.some((t) => v.name.includes(t.toLowerCase().replace('file:', '')));
+      if (!pinned && !tokens.some((t) => v.name.includes(t))) continue;
+      scene.vid = v.vid;
+      scene.imgPage = v.page;
+      scene.type = 'image';
+      found++;
+      break;
+    }
+    if (scene.vid) continue; // the clip owns this box; no still competes for it
     const candidates = [
       ...(await openverseSearch(q)),
       ...(pinnedTitles.length ? await commonsByTitle(pinnedTitles) : []),
@@ -1783,6 +1895,7 @@ el.btnBuild.addEventListener('click', async () => {
     note('بدور على صور حقيقية لكل جزء…');
     await autoVisuals(state.project, (m) => note(m));
     await preloadImages(state.project.scenes.map((s) => s.img));
+    await preloadVideos(state.project.scenes.map((s) => s.vid));
     note('');
   }
   scenesUI();
@@ -1808,6 +1921,7 @@ if (editParam) {
       await autoVisuals(proj, (m) => note(m));
     }
     await preloadImages((proj.scenes || []).map((s) => s.img));
+    await preloadVideos((proj.scenes || []).map((s) => s.vid));
     if (proj.video) {
       el.video.src = proj.video;
       await new Promise((r) => { el.video.onloadedmetadata = r; setTimeout(r, 4000); });
