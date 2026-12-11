@@ -548,6 +548,94 @@ function sceneImage(ctx, scene, t, theme) {
   ctx.restore();
 }
 
+
+/* ------------------------------------------------- animated motion graphic */
+// The top box is a moving graphic, not a text card: stripes drift, the hero
+// word of the sentence punches in, the sentence assembles word by word as he
+// says it, and an accent bar tracks his progress. Everything comes from the
+// words of the scene, so it describes this video and no other.
+function sceneMotion(ctx, scene, t, theme) {
+  boxShell(ctx, theme, theme.ink, easeOut(t / 0.3));
+  const words = (scene.words && scene.words.length ? scene.words : tokenize(scene.text || '').map((w, i) => ({ w, s: i * 0.3, e: i * 0.3 + 0.3 })));
+  const dur = Math.max(0.8, scene.end - scene.start);
+  const prog = clamp01(t / dur);
+  const local = t + scene.start;
+
+  // drifting accent stripes
+  ctx.save();
+  rr(ctx, TOP.x, TOP.y, TOP.w, TOP.h, TOP.r);
+  ctx.clip();
+  ctx.globalAlpha = 0.14;
+  ctx.fillStyle = theme.accent;
+  const off = (local * 120) % 220;
+  for (let i = -3; i < 10; i++) {
+    const x = TOP.x + i * 220 + off - 160;
+    ctx.save();
+    ctx.translate(x, TOP.y + TOP.h / 2);
+    ctx.rotate(-0.34);
+    ctx.fillRect(-23, -TOP.h, 46, TOP.h * 2);
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // hero word: the number he says, else the longest word of the sentence
+  const num = words.find((w) => /[0-9\u0660-\u0669]/.test(w.w));
+  const hero = num || words.slice().sort((a, b) => b.w.length - a.w.length)[0];
+  const pop = easeOutBack(t / 0.42);
+  const cx = TOP.x + TOP.w / 2;
+  if (hero) {
+    ctx.save();
+    ctx.globalAlpha = clamp01(t / 0.18);
+    const hf = fitFont(ctx, hero.w, { maxWidth: TOP.w - 220, maxLines: 1, start: 140, min: 84, weight: 900, family: FONTS.display });
+    ctx.translate(cx, TOP.y + TOP.h * 0.34);
+    const sc = 0.72 + 0.28 * pop;
+    ctx.rotate((1 - pop) * -0.05);
+    ctx.scale(sc, sc);
+    ctx.font = `900 ${hf.size}px ${FONTS.display}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.direction = 'rtl';
+    ctx.fillStyle = theme.accent;
+    ctx.fillText(hero.w, 0, 0);
+    ctx.restore();
+  }
+
+  // the sentence assembles itself as he speaks it
+  ctx.save();
+  const sfs = 40;
+  ctx.font = `700 ${sfs}px ${FONTS.body}`;
+  const lines = wrapLines(ctx, words.map((w) => w.w).join(' '), TOP.w - 150, 3);
+  let seen = 0;
+  const wordsPerLine = Math.ceil(words.length / Math.max(1, lines.length));
+  lines.forEach((line, li) => {
+    ctx.globalAlpha = 0.9;
+    ctx.font = `700 ${sfs}px ${FONTS.body}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.direction = 'rtl';
+    ctx.fillStyle = theme.paper;
+    const y = TOP.y + TOP.h * 0.64 + li * sfs * 1.5;
+    // reveal the line only once its first word is spoken
+    const firstWord = words[Math.min(words.length - 1, li * wordsPerLine)];
+    const reveal = clamp01((local - (firstWord.s - 0.1)) / 0.3);
+    ctx.globalAlpha = 0.35 + 0.65 * reveal;
+    ctx.fillText(line, cx, y);
+    seen += line.split(' ').length;
+  });
+  ctx.restore();
+
+  // progress bar inside the card, right to left
+  ctx.save();
+  const bw = TOP.w - 160;
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  rr(ctx, TOP.x + 80, TOP.y + TOP.h - 86, bw, 10, 5);
+  ctx.fill();
+  ctx.fillStyle = theme.accent;
+  rr(ctx, TOP.x + 80 + bw * (1 - prog), TOP.y + TOP.h - 86, bw * prog, 10, 5);
+  ctx.fill();
+  ctx.restore();
+}
+
 /* --------------------------------------------------------- top box content */
 
 function boxShell(ctx, theme, fill, p = 1, box = TOP) {
@@ -748,8 +836,9 @@ function sceneGrid(ctx, scene, t, theme, video) {
       const isOn = idx === active;
       const done = active >= 0 && idx < active;
       ctx.save();
+      const pulse = isOn ? 1 + 0.04 * Math.sin((local - (w.s || 0)) * 7) : 1;
       ctx.fillStyle = isOn ? theme.accent : (done ? theme.paperSoft : '#FFFFFF');
-      rr(ctx, cx - ww / 2, y, ww, chipH, 18);
+      rr(ctx, cx - (ww * pulse) / 2, y - (chipH * (pulse - 1)) / 2, ww * pulse, chipH * pulse, 18);
       ctx.fill();
       if (!isOn) { ctx.strokeStyle = 'rgba(26,20,16,0.16)'; ctx.lineWidth = 3; ctx.stroke(); }
       ctx.font = `900 ${fs}px ${FONTS.display}`;
@@ -865,8 +954,9 @@ function sceneOutro(ctx, scene, t, theme, video) {
 }
 
 const RENDERERS = {
-  hook: sceneHook, title: sceneTitle, grid: sceneGrid, list: sceneList,
-  quote: sceneQuote, talking: sceneTalking, outro: sceneOutro, image: sceneImage,
+  hook: sceneMotion, title: sceneMotion, grid: sceneGrid, list: sceneList,
+  quote: sceneQuote, talking: sceneTalking, outro: sceneMotion, image: sceneImage,
+  motion: sceneMotion,
 };
 
 function bottomSentence(ctx, scene, time, theme, small) {
