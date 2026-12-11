@@ -1,3 +1,4 @@
+const ASSET_V = 'bce3c7a438';
 // ستوديو برتقالي — single-file build. Source modules live in /js.
 
 /* ---------------- theme.js ---------------- */
@@ -1344,7 +1345,8 @@ async function decodeToMono16k(arrayBuffer) {
 
 class Transcriber {
   constructor() {
-    this.worker = new Worker(new URL('./worker-asr.js', import.meta.url), { type: 'module' });
+    const v = typeof ASSET_V === 'string' ? `?v=${ASSET_V}` : '';
+    this.worker = new Worker(new URL('./worker-asr.js' + v, import.meta.url), { type: 'module' });
     this.onProgress = null;
     this.worker.addEventListener('message', (ev) => {
       const m = ev.data || {};
