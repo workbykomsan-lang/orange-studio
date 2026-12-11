@@ -1,4 +1,4 @@
-const ASSET_V = '72da592d31';
+const ASSET_V = 'a7e40e4296';
 // ستوديو برتقالي — single-file build. Source modules live in /js.
 
 /* ---------------- theme.js ---------------- */
@@ -1132,6 +1132,24 @@ async function commonsSearch(query) {
     .filter((i) => i && i.thumburl);
 }
 
+// Openverse: real Creative Commons photos, no key, and its image hosts send
+// access-control-allow-origin: *, so the picture can be drawn and exported.
+async function openverseSearch(query) {
+  const url = 'https://api.openverse.org/v1/images/?page_size=10&license_type=all&mature=false&q='
+    + encodeURIComponent(query);
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.results || []).map((r) => ({
+      thumb: r.thumbnail || r.url,
+      full: r.url,
+      page: r.foreign_landing_url || r.url,
+      name: ((r.title || '') + ' ' + (r.tags || []).map((t) => t.name).join(' ') + ' ' + (r.url || '')).toLowerCase(),
+    }));
+  } catch (e) { return []; }
+}
+
 /** Attach a real picture to every scene that does not already have one. */
 async function autoVisuals(project, onNote) {
   const used = new Set();
@@ -1142,26 +1160,28 @@ async function autoVisuals(project, onNote) {
     const q = queryFor(scene.text);
     if (!q) continue;
     if (onNote) onNote(`بدور على صورة لـ «${q}»`);
-    let picked = null;
     const tokens = q.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
-    const primary = tokens[0];
     const pinnedTitles = [];
     for (const hit of queryHits(scene.text)) if (PICKS[hit]) pinnedTitles.push(...PICKS[hit]);
     const candidates = [
+      ...(await openverseSearch(q)),
       ...(pinnedTitles.length ? await commonsByTitle(pinnedTitles) : []),
       ...(await commonsSearch(q)),
     ];
+    let picked = null;
     for (const info of candidates) {
-      // relevance guard: the file has to actually be about the query, or the
-      // scene keeps its graphic instead of showing a random photo
-      const name = ((info.descriptionurl || '') + ' ' + (info.extmetadata && info.extmetadata.ObjectName ? info.extmetadata.ObjectName.value : '')).toLowerCase();
+      // relevance guard: the picture has to actually be about the scene, or the
+      // scene keeps its graphic instead of showing something unrelated
+      const name = info.name || '';
       const pinned = pinnedTitles.some((t) => name.includes(t.toLowerCase().replace('file:', '')));
-      if (!pinned && primary && !name.includes(primary)) continue;
+      if (!pinned && !tokens.some((t) => name.includes(t))) continue;
+      const thumb = info.thumb || info.thumburl;
+      if (!thumb) continue;
       try {
-        const blob = await (await fetch(info.thumburl)).blob();
+        const blob = await (await fetch(thumb)).blob();
         const src = URL.createObjectURL(blob);
         if (used.has(src)) continue;
-        picked = { src, page: info.descriptionurl, title: (info.descriptionurl || '').split('/').pop() };
+        picked = { src, page: info.page || info.descriptionurl, title: (info.page || info.descriptionurl || '').split('/').pop() };
         break;
       } catch (e) { /* try the next candidate */ }
     }
