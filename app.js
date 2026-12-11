@@ -1,4 +1,4 @@
-const ASSET_V = 'b32ada88aa';
+const ASSET_V = 'f6e7762bf1';
 // ستوديو برتقالي — single-file build. Source modules live in /js.
 
 /* ---------------- theme.js ---------------- */
@@ -1624,7 +1624,63 @@ class Transcriber {
   }
 }
 
+
+/* ---------------------------------------------------- per-input caching */
+
+const DB_NAME = 'orange-studio-cache';
+const DB_VER = 1;
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VER);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('transcripts')) db.createObjectStore('transcripts');
+      if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function tx(store, mode, fn) {
+  return openDB().then((db) => new Promise((resolve, reject) => {
+    const t = db.transaction(store, mode);
+    const req = fn(t.objectStore(store));
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }));
+}
+
+/** Stable fingerprint of the uploaded file: name, size, mtime and a cheap hash
+ *  of the first and last 64 KB. Same file in, same key out, across reloads. */
+async function fileKey(file) {
+  let h = 2166136261;
+  const mix = (u8) => { for (let i = 0; i < u8.length; i++) { h ^= u8[i]; h = Math.imul(h, 16777619); } };
+  mix(new Uint8Array(await file.slice(0, 65536).arrayBuffer()));
+  if (file.size > 65536) mix(new Uint8Array(await file.slice(Math.max(0, file.size - 65536)).arrayBuffer()));
+  return `${file.name}|${file.size}|${file.lastModified || 0}|${(h >>> 0).toString(16)}`;
+}
+
+function getCachedTranscript(key, model, language) {
+  return tx('transcripts', 'readonly', (st) => st.get(`${key}|${model}|${language}`)).catch(() => null);
+}
+
+function putCachedTranscript(key, model, language, payload) {
+  return tx('transcripts', 'readwrite', (st) => st.put(payload, `${key}|${model}|${language}`)).catch(() => null);
+}
+
+function getCachedAudio(key) {
+  return tx('audio', 'readonly', (st) => st.get(key)).catch(() => null);
+}
+
+function putCachedAudio(key, payload) {
+  return tx('audio', 'readwrite', (st) => st.put(payload, key)).catch(() => null);
+}
+
 /* ---------------- app.js ---------------- */
+// App wiring: upload -> transcribe -> plan -> preview -> export.
+
 // App wiring: upload -> transcribe -> plan -> preview -> export.
 
 
@@ -1778,6 +1834,24 @@ document.addEventListener('drop', (e) => {
 
 let transcriber = null;
 
+function applyTranscript(text, words, duration, fromCache) {
+  state.words = words && words.length ? words : null;
+  state.asrText = text;
+  if (duration) state.duration = duration;
+  el.transcript.value = text || '';
+  el.reviewed.checked = false;
+  el.btnBuild.disabled = true;
+  el.cardText.classList.remove('hidden');
+  if (!text) {
+    note('مسمعتش كلام واضح في الفيديو. اكتب الكلام اللي بتقوله تحت وأنا هعمل المونتاج عليه.');
+  } else if (fromCache) {
+    note('الكلام والصوت متحفظين على الجهاز من قبل، مش بنعيد تنزيلهم ولا تحليلهم تاني.');
+  } else {
+    note('');
+  }
+  el.cardText.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 el.btnAnalyze.addEventListener('click', async () => {
   if (!state.file) return;
   el.btnAnalyze.disabled = true;
@@ -1792,38 +1866,61 @@ el.btnAnalyze.addEventListener('click', async () => {
     const pct = Math.min(65, (sum / fileProgress.size) * 0.65);
     setProgress(el.asrProgress, pct, 'بنزّل موديل السمع…');
   };
+  const language = el.lang.value;
+  const model = el.model.value === 'large' ? 'large' : 'small';
 
   try {
+    // Same file, same model, same language: reuse what is already on the
+    // device instead of decoding the audio and downloading the model again.
+    const key = await fileKey(state.file);
+    const cached = await getCachedTranscript(key, model, language);
+    if (cached && cached.text !== undefined) {
+      setProgress(el.asrProgress, 100, 'الكلام متحفظ من قبل');
+      applyTranscript(cached.text || '', cached.words, cached.duration, true);
+      setTimeout(() => hideProgress(el.asrProgress), 700);
+      el.btnAnalyze.disabled = false;
+      return;
+    }
+
     setProgress(el.asrProgress, 3, 'بفك صوت الفيديو…');
-    const buffer = await state.file.arrayBuffer();
-    const { pcm, duration } = await decodeToMono16k(buffer);
+    let pcm = null;
+    let duration = 0;
+    const cachedAudio = await getCachedAudio(key);
+    if (cachedAudio && cachedAudio.pcm) {
+      pcm = new Float32Array(cachedAudio.pcm);
+      duration = cachedAudio.duration || 0;
+      setProgress(el.asrProgress, 8, 'الصوت متحفظ من قبل، بنسمع بس…');
+    } else {
+      const buffer = await state.file.arrayBuffer();
+      const decoded = await decodeToMono16k(buffer);
+      pcm = decoded.pcm;
+      duration = decoded.duration || 0;
+      try {
+        const i16 = new Int16Array(pcm.length);
+        for (let i = 0; i < pcm.length; i++) {
+          const v = Math.max(-1, Math.min(1, pcm[i]));
+          i16[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+        }
+        await putCachedAudio(key, { pcm: i16.buffer, duration });
+      } catch (e) { /* caching is a bonus, never a blocker */ }
+    }
     state.duration = duration || state.duration;
 
     setProgress(el.asrProgress, 10, 'بنزّل موديل السمع…');
     if (!transcriber) transcriber = new Transcriber();
     transcriber.onProgress = overall;
 
-    const language = el.lang.value;
-    const model = el.model.value === 'large' ? 'large' : 'small';
     setProgress(el.asrProgress, 12, model === 'small' ? 'بنسمع الفيديو (دقة أعلى، بياخد وقت)…' : 'بنسمع الفيديو…');
     const res = await transcriber.transcribe(pcm, { language, model });
     const text = (res.text || '').trim();
-    state.words = res.words && res.words.length ? res.words : null;
-    state.asrText = text;
 
     setProgress(el.asrProgress, 100, 'خلصنا');
     setTimeout(() => hideProgress(el.asrProgress), 700);
 
-    el.transcript.value = text || '';
-    el.reviewed.checked = false;
-    el.btnBuild.disabled = true;
-    el.cardText.classList.remove('hidden');
-    if (!text) {
-      note('مسمعتش كلام واضح في الفيديو. اكتب الكلام اللي بتقوله تحت وأنا هعمل المونتاج عليه.');
-    } else {
-      note('');
-    }
-    el.cardText.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    applyTranscript(text, res.words, duration, false);
+    await putCachedTranscript(key, model, language, {
+      text, words: res.words || null, duration, model, language, at: Date.now(),
+    });
   } catch (err) {
     hideProgress(el.asrProgress);
     note(`حصلت مشكلة في تحليل الصوت: ${err.message}. تقدر تكتب الكلام بنفسك تحت.`);
