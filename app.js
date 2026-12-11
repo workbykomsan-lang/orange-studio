@@ -1,4 +1,4 @@
-const ASSET_V = 'f6e7762bf1';
+const ASSET_V = 'c3c7eefb4a';
 // ستوديو برتقالي — single-file build. Source modules live in /js.
 
 /* ---------------- theme.js ---------------- */
@@ -1176,7 +1176,13 @@ async function openverseSearch(query) {
 // Coverr: real stock clips, free tier (50 calls/hour), no card, and its API and
 // CDN both allow cross-origin use. The key is never committed: it comes from
 // the page's localStorage (set once with ?coverr=KEY) or window.COVERR_KEY.
+// OFF by default: Coverr's Demo terms require visible attribution ("Video by
+// X on Coverr", linking the creator and coverr.co) that this app does not show
+// yet. Re-enable only when that credit ships.
+const CLIPS_ENABLED = false;
+
 async function coverrVideos(query) {
+  if (!CLIPS_ENABLED) return [];
   // The stock key lives in a server-side proxy, never in this page. Until that
   // proxy URL is set, no clips are requested and the stills path is used.
   let base = 'https://orange-clips.meshokomsan1999.workers.dev';
