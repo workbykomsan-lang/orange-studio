@@ -7,7 +7,7 @@
 <meta name="description" content="ارفع فيديو، يتفهم كلامك كلمة كلمة، ويرجعلك ريل بعناصر وانتقالات حقيقية." />
 <title>ستوديو برتقالي — من فيديو عادي لريل احترافي</title>
 <link rel="stylesheet" href="./fonts/fonts.css" />
-<link rel="stylesheet" href="./styles.css" />
+<link rel="stylesheet" href="./styles.css?v=bce3c7a438" />
 </head>
 <body>
 
@@ -71,6 +71,14 @@
       <span class="musicname" id="musicName"></span>
     </div>
     <div class="row">
+      <label class="lbl" for="boxPos">مكان الفيديو</label>
+      <select id="boxPos">
+        <option value="middle" selected>في نص الكادر (الافتراضي)</option>
+        <option value="bottom">تحت — الشرح فوقه</option>
+        <option value="top">فوق — الشرح تحته</option>
+      </select>
+    </div>
+    <div class="row">
       <label class="lbl" for="quality">الجودة</label>
       <select id="quality">
         <option value="high" selected>عالية — ١٠٨٠×١٩٢٠ · ٢٠ ميجا</option>
@@ -102,6 +110,6 @@
   </div>
 </aside>
 
-<script type="module" src="./app.js"></script>
+<script type="module" src="./app.js?v=bce3c7a438"></script>
 </body>
 </html>
