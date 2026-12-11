@@ -1,4 +1,4 @@
-const ASSET_V = 'c3c7eefb4a';
+const ASSET_V = 'af39a676a4';
 // ستوديو برتقالي — single-file build. Source modules live in /js.
 
 /* ---------------- theme.js ---------------- */
@@ -570,6 +570,22 @@ function sceneImage(ctx, scene, t, theme) {
   rr(ctx, bx, by, bw, bh, 24);
   ctx.stroke();
   ctx.restore();
+  if (scene.credit) {
+    // Licence credit for stock footage: it has to be visible where the clip plays.
+    ctx.save();
+    const label = scene.credit + '  ·  coverr.co';
+    ctx.font = '600 26px system-ui, -apple-system, Segoe UI, sans-serif';
+    const tw = ctx.measureText(label).width;
+    const pw = tw + 34, ph = 44;
+    const px = bx + bw - pw - 14, py = by + bh - ph - 14;
+    ctx.fillStyle = 'rgba(12, 10, 8, 0.62)';
+    rr(ctx, px, py, pw, ph, 22);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, px + 17, py + ph / 2 + 1);
+    ctx.restore();
+  }
 }
 
 
@@ -1179,10 +1195,32 @@ async function openverseSearch(query) {
 // OFF by default: Coverr's Demo terms require visible attribution ("Video by
 // X on Coverr", linking the creator and coverr.co) that this app does not show
 // yet. Re-enable only when that credit ships.
-const CLIPS_ENABLED = false;
+const CLIPS_ENABLED = true;
+const HOURLY_CEILING = 50;   // Coverr Demo: 50 requests/hour per key
+const SAFE_CEILING = 40;     // leave headroom for the same key used elsewhere
+
+const USAGE_KEY = 'clipUsage';
+
+function clipUsage() {
+  try {
+    const u = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}');
+    if (!u.hour || Date.now() - u.hour > 3600000) return { hour: Date.now(), count: 0, ceiling: HOURLY_CEILING };
+    return { hour: u.hour, count: u.count || 0, ceiling: HOURLY_CEILING };
+  } catch (e) {
+    return { hour: Date.now(), count: 0, ceiling: HOURLY_CEILING };
+  }
+}
+
+function bumpUsage(n) {
+  const u = clipUsage();
+  u.count += n;
+  try { localStorage.setItem(USAGE_KEY, JSON.stringify({ hour: u.hour, count: u.count })); } catch (e) { /* ignore */ }
+  return u;
+}
 
 async function coverrVideos(query) {
   if (!CLIPS_ENABLED) return [];
+  if (clipUsage().count >= SAFE_CEILING) return [];  // our own ceiling, tracked here
   // The stock key lives in a server-side proxy, never in this page. Until that
   // proxy URL is set, no clips are requested and the stills path is used.
   let base = 'https://orange-clips.meshokomsan1999.workers.dev';
@@ -1191,11 +1229,13 @@ async function coverrVideos(query) {
   } catch (e) { /* keep the default */ }
   try {
     const res = await fetch(base.replace(/\/$/, '') + '/clips?q=' + encodeURIComponent(query));
+    bumpUsage(1); // one search is one request against Coverr's hourly quota
     if (!res.ok) return [];
     const data = await res.json();
     return (data.clips || []).filter((c) => c && c.url).map((c) => ({
       vid: c.url,
       page: c.page || '',
+      credit: 'Coverr',
       name: String((c.title || '') + ' ' + (c.tags || []).join(' ')).toLowerCase(),
     }));
   } catch (e) { return []; }
@@ -1269,17 +1309,31 @@ async function autoVisuals(project, onNote) {
     const pinnedTitles = [];
     for (const hit of queryHits(scene.text)) if (PICKS[hit]) pinnedTitles.push(...PICKS[hit]);
     // 1) a real short clip that matches the scene, if one exists
-    let clipPool = await coverrVideos(q);
+    // Coverr's search is keyword-strict: a long joined query returns nothing,
+    // so try the two strongest concepts, then a single word, and stop there.
+    const hitWords = queryHits(scene.text);
+    const tries = [];
+    if (hitWords.length > 1) tries.push(hitWords.slice(0, 2).join(' '));
+    if (hitWords.length) tries.push(hitWords[0]);
+    let clipPool = [];
+    for (const t of tries) {
+      clipPool = await coverrVideos(t);
+      if (clipPool.length) break;
+    }
+    if (typeof window !== 'undefined' && window.__clipLog) window.__clipLog.push({ q: tries.join(' | '), pool: clipPool.length });
     if (!clipPool.length) clipPool = await commonsVideoSearch(q);
     for (const v of clipPool) {
       const pinned = pinnedTitles.some((t) => v.name.includes(t.toLowerCase().replace('file:', '')));
       if (!pinned && !tokens.some((t) => v.name.includes(t))) continue;
       scene.vid = v.vid;
       scene.imgPage = v.page;
+      scene.credit = v.credit || 'Coverr';
       scene.type = 'image';
       found++;
       break;
     }
+    if (typeof window !== 'undefined' && window.__clipLog) window.__clipLog[window.__clipLog.length - 1].picked = !!scene.vid;
+    if (typeof window !== 'undefined' && window.__clipLog) window.__clipLog[window.__clipLog.length - 1].credit = scene.credit || null;
     if (scene.vid) continue; // the clip owns this box; no still competes for it
     const candidates = [
       ...(await openverseSearch(q)),
@@ -1999,6 +2053,7 @@ el.btnBuild.addEventListener('click', async () => {
     await autoVisuals(state.project, (m) => note(m));
     await preloadImages(state.project.scenes.map((s) => s.img));
     await preloadVideos(state.project.scenes.map((s) => s.vid));
+    showCredit();
     note('');
   }
   scenesUI();
@@ -2025,6 +2080,7 @@ if (editParam) {
     }
     await preloadImages((proj.scenes || []).map((s) => s.img));
     await preloadVideos((proj.scenes || []).map((s) => s.vid));
+    showCredit();
     if (proj.video) {
       el.video.src = proj.video;
       await new Promise((r) => { el.video.onloadedmetadata = r; setTimeout(r, 4000); });
@@ -2202,6 +2258,41 @@ el.btnExport.addEventListener('click', async () => {
     el.btnExport.disabled = false;
   }
 });
+
+/* --------------------------------------------------------------- credit */
+
+// Coverr's Demo licence needs a visible credit wherever their clips play, and
+// we keep our own count of the requests we spend against the hourly ceiling.
+function showCredit() {
+  const scenes = (state.project && state.project.scenes) || [];
+  const withClip = scenes.filter((x) => x.credit);
+  const u = clipUsage();
+  const box = el.exportNote;
+  if (!box) return;
+  box.innerHTML = '';
+  if (withClip.length) {
+    const a = document.createElement('a');
+    a.href = 'https://coverr.co';
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = 'Coverr';
+    const src = withClip[0].imgPage || '';
+    box.append(document.createTextNode('فيديو الستوك من '));
+    box.append(a);
+    if (/^https:\/\/coverr\.co\//.test(src)) {
+      const b = document.createElement('a');
+      b.href = src;
+      b.target = '_blank';
+      b.rel = 'noopener';
+      b.textContent = 'صفحة الفيديو';
+      box.append(document.createTextNode(' · '));
+      box.append(b);
+    }
+  }
+  box.append(document.createTextNode(
+    (withClip.length ? ' · ' : '') + `طلبات كوفر: ${u.count} من ${u.ceiling} في الساعة الأخيرة`
+  ));
+}
 
 /* ------------------------------------------------------------------ start */
 
