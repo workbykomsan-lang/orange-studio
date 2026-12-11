@@ -1,4 +1,4 @@
-const ASSET_V = 'bce3c7a438';
+const ASSET_V = '72da592d31';
 // ستوديو برتقالي — single-file build. Source modules live in /js.
 
 /* ---------------- theme.js ---------------- */
@@ -1065,6 +1065,117 @@ function renderFrame(ctx, project, theme, video, time) {
 }
 
 
+/* ---------------- media.js ---------------- */
+// Real visuals for the top box, from a free source that needs no key and
+// sends CORS headers (Wikimedia Commons). The search query is built from the
+// words of the scene, through a small Arabic->English glossary, so the picture
+// matches what he is saying at that moment. No generated images, ever.
+
+const GLOSSARY = [
+  ['انستجرام', 'instagram logo'], ['إنستجرام', 'instagram logo'], ['سوشيال', 'social media phone'],
+  ['ريلز', 'smartphone vertical video'], ['ريل', 'smartphone video'], ['فيديو', 'video camera'],
+  ['مونتاج', 'video editing timeline'], ['كومنت', 'social media comments phone'],
+  ['تعليقات', 'social media comments'], ['رسايل', 'smartphone messages'],
+  ['بروفايل', 'profile'], ['فيرال', 'viral'], ['سكريبت', 'script'],
+  ['موظف', 'team'], ['ميديا', 'media'], ['حساب', 'account'], ['اسبوع', 'week'],
+  ['أسبوع', 'week'], ['خطة', 'plan'], ['شغل', 'work'], ['مجان', 'free'],
+  ['جيت هاب', 'github'], ['اداة', 'tool'], ['أداة', 'tool'], ['تطبيق', 'app'],
+  ['موبايل', 'smartphone'], ['تصوير', 'camera'], ['كاميرا', 'camera'],
+  ['متابعين', 'followers'], ['لايك', 'like'], ['ستوري', 'story'],
+];
+
+// Hand-checked Commons files for the concepts this video actually uses. A
+// search alone gave absurd matches, so the strong ones are pinned by title and
+// search is only the fallback.
+const PICKS = {
+  'instagram logo': ['File:Instagram app on smartphone.jpg'],
+  'social media phone': ['File:Social Media App Icons On The Screen of A Smartphone.jpg'],
+  'social media comments phone': ['File:Social media Icons On The Home Screen of an Android Phone.jpg'],
+  'social media comments': ['File:Social media Icons On The Home Screen of an Android Phone.jpg'],
+  'video editing timeline': ['File:Esempio timeline di videopad.jpg'],
+  'smartphone vertical video': ['File:Social Media App Icons On The Screen of A Smartphone.jpg'],
+};
+
+function queryHits(text) {
+  const t = String(text || '');
+  const hits = [];
+  for (const [ar, en] of GLOSSARY) if (t.includes(ar) && !hits.includes(en)) hits.push(en);
+  return hits.slice(0, 3);
+}
+
+function queryFor(text) {
+  return queryHits(text).join(' ');
+}
+
+async function commonsByTitle(titles) {
+  const url = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*'
+    + '&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1200'
+    + '&titles=' + encodeURIComponent(titles.join('|'));
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return Object.values((data.query && data.query.pages) || {})
+    .map((p) => p.imageinfo && p.imageinfo[0])
+    .filter((i) => i && i.thumburl);
+}
+
+async function commonsSearch(query) {
+  const url = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*'
+    + '&generator=search&gsrnamespace=6&gsrlimit=8&prop=imageinfo'
+    + '&iiprop=url|extmetadata&iiurlwidth=1200'
+    + '&gsrsearch=' + encodeURIComponent('filetype:bitmap ' + query);
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return Object.values((data.query && data.query.pages) || {})
+    .map((p) => p.imageinfo && p.imageinfo[0])
+    .filter((i) => i && i.thumburl);
+}
+
+/** Attach a real picture to every scene that does not already have one. */
+async function autoVisuals(project, onNote) {
+  const used = new Set();
+  let found = 0;
+  for (const scene of project.scenes || []) {
+    if (scene.img) { used.add(scene.img); continue; }
+    if (scene.type === 'talking') continue;
+    const q = queryFor(scene.text);
+    if (!q) continue;
+    if (onNote) onNote(`بدور على صورة لـ «${q}»`);
+    let picked = null;
+    const tokens = q.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
+    const primary = tokens[0];
+    const pinnedTitles = [];
+    for (const hit of queryHits(scene.text)) if (PICKS[hit]) pinnedTitles.push(...PICKS[hit]);
+    const candidates = [
+      ...(pinnedTitles.length ? await commonsByTitle(pinnedTitles) : []),
+      ...(await commonsSearch(q)),
+    ];
+    for (const info of candidates) {
+      // relevance guard: the file has to actually be about the query, or the
+      // scene keeps its graphic instead of showing a random photo
+      const name = ((info.descriptionurl || '') + ' ' + (info.extmetadata && info.extmetadata.ObjectName ? info.extmetadata.ObjectName.value : '')).toLowerCase();
+      const pinned = pinnedTitles.some((t) => name.includes(t.toLowerCase().replace('file:', '')));
+      if (!pinned && primary && !name.includes(primary)) continue;
+      try {
+        const blob = await (await fetch(info.thumburl)).blob();
+        const src = URL.createObjectURL(blob);
+        if (used.has(src)) continue;
+        picked = { src, page: info.descriptionurl, title: (info.descriptionurl || '').split('/').pop() };
+        break;
+      } catch (e) { /* try the next candidate */ }
+    }
+    if (picked) {
+      scene.img = picked.src;
+      scene.imgPage = picked.page;
+      scene.type = 'image';
+      used.add(picked.src);
+      found++;
+    }
+  }
+  return found;
+}
+
 /* ---------------- sfx.js ---------------- */
 // Real sound design, synthesised with WebAudio so there are no sample files to
 // license. Everything routed through connect() ends up in the exported audio.
@@ -1410,6 +1521,7 @@ const el = {
   musicName: $('#musicName'),
   quality: $('#quality'),
   boxPos: $('#boxPos'),
+  autoVisuals: $('#autoVisuals'),
   btnExport: $('#btnExport'),
   exportProgress: $('#exportProgress'),
   btnDownload: $('#btnDownload'),
@@ -1647,6 +1759,12 @@ el.btnBuild.addEventListener('click', async () => {
     words: useTimings ? state.words : null,
     duration: state.duration || 30,
   });
+  if (el.autoVisuals && el.autoVisuals.checked) {
+    note('بدور على صور حقيقية لكل جزء…');
+    await autoVisuals(state.project, (m) => note(m));
+    await preloadImages(state.project.scenes.map((s) => s.img));
+    note('');
+  }
   scenesUI();
   el.cardEdit.classList.remove('hidden');
   el.stageEmpty.classList.add('hidden');
@@ -1666,6 +1784,9 @@ if (editParam) {
   (async () => {
     const res = await fetch(editParam);
     const proj = await res.json();
+    if (proj.autoVisuals !== false) {
+      await autoVisuals(proj, (m) => note(m));
+    }
     await preloadImages((proj.scenes || []).map((s) => s.img));
     if (proj.video) {
       el.video.src = proj.video;
